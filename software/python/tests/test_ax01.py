@@ -58,3 +58,36 @@ class TestAX01(unittest.TestCase):
 
     def test_failed_close(self):
         self.run_pair(3,12)
+
+    def test_replicated_x(self):
+        header = ax.HEADER.pack(b'AX3R', ax.RATE, ax.SAMPLES, 1)
+        blocks = b''.join(i.to_bytes(4, 'big') + self.block[4:] for i in range(3))
+        with tempfile.TemporaryDirectory() as folder, socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            listener.listen()
+            listener.settimeout(3)
+            path = Path(folder)/'x.a3r'
+            token = b'1'*32
+            def serve():
+                conn,_ = listener.accept()
+                with conn, conn.makefile('rb') as f:
+                    self.assertEqual(ax.exact(f,44),ax.REQUEST.pack(b'AX3R',1,3,token))
+                    conn.sendall(header+blocks+ax.STATS.pack(b'A3ST',1,2,1,2,90000)
+                                 +ax.HEADER.pack(b'DONE',0,3,3))
+            with ThreadPoolExecutor(1) as pool:
+                task = pool.submit(serve)
+                arrivals = []
+                result = ax.acquire(*listener.getsockname(),token,1,3,path,3,
+                                    replicate=True,arrivals=arrivals)
+                task.result()
+            self.assertIn('sd_replay=1',result)
+            self.assertEqual(len(arrivals),3)
+            self.assertEqual(path.read_bytes(),header+blocks)
+            self.assertEqual(ax.verify(path)[0],1)
+            with self.assertRaises(ValueError):
+                next(ax.samples(path))
+            # A different sample with its own valid CRC must still fail.
+            other = bytes(6144)
+            path.write_bytes(header+blocks[:-6148]+other+zlib.crc32(other).to_bytes(4,'big'))
+            with self.assertRaisesRegex(ValueError,'replica differs'):
+                ax.verify(path)
