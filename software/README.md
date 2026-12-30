@@ -29,6 +29,10 @@ dotnet run --project tests/MultiNodeDAQ.Contracts.Tests -c Release --no-build --
 
 The C# test project is a dependency-free executable harness, not an xUnit/MSTest discovery project. Use the supplied commands rather than expecting `dotnet test` to discover it. Failures exit nonzero. No expected fixture is regenerated during tests.
 
+## Wideband node
+
+The service also receives the live stream of the wideband node, and the desktop app shows it in its own tab. See [operation and examples](docs/wideband-operation.md) and the [format](docs/wideband-stream.md). To try it without hardware, run `scripts/demo-wideband.ps1` after a Release build.
+
 ## Contracts and scope
 
 - [Sensor protocol v1](docs/protocol-v1.md): exact framing, signed samples, identity/counters, JSON message grammar, commands and reconnect semantics.

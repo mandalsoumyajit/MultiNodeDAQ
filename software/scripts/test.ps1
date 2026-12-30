@@ -1,4 +1,4 @@
-param([string]$Python = "", [string]$Dotnet = "")
+param([string]$Python = "", [string]$Dotnet = "", [string]$WidebandReference = "")
 $ErrorActionPreference = 'Stop'
 $taskRoot = Split-Path $PSScriptRoot -Parent
 if (-not $Python) { $taskPython = Join-Path $taskRoot '.venv/Scripts/python.exe'; if (Test-Path -LiteralPath $taskPython) { $Python = $taskPython } else { $Python = 'python' } }
@@ -20,6 +20,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Stage 2 recording tests failed" }
     & $Dotnet run --project tests/MultiNodeDAQ.Desktop.Tests -c Release --no-build
     if ($LASTEXITCODE -ne 0) { throw "Stage 4 tests failed" }
+    & $Dotnet run --project tests/MultiNodeDAQ.Wideband.Tests -c Release --no-build -- all $Python $WidebandReference
+    if ($LASTEXITCODE -ne 0) { throw "Wideband tests failed" }
     & $Python -m unittest discover -s python/tests -v
     if ($LASTEXITCODE -ne 0) { throw 'Python tests failed' }
 } finally { Pop-Location }

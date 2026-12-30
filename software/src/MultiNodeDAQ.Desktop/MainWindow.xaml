@@ -1,9 +1,9 @@
 <Window x:Class="MultiNodeDAQ.Desktop.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:MultiNodeDAQ.Desktop" Title="MultiNodeDAQ" Width="1200" Height="930" MinWidth="940" MinHeight="680" Closing="OnClosing">
 <DockPanel Margin="10" Background="#F3F5F8">
 <Border DockPanel.Dock="Top" Style="{StaticResource Panel}"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="Start local service" Click="StartService"/><Button Content="Connection…" Click="Connection"/></StackPanel><StackPanel><TextBlock Text="MultiNodeDAQ" FontSize="21" FontWeight="SemiBold"/><TextBlock x:Name="ConnectionStatus" Text="Connecting to local recorder…"/></StackPanel></DockPanel></Border>
-<Border DockPanel.Dock="Top" Style="{StaticResource Panel}"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="New recording…" Click="StartRecording"/><Button Content="Stop recording…" Click="StopRecording"/><Button Content="Save summary…" Click="SaveSummary"/></StackPanel><TextBlock x:Name="RecordingStatus" Text="Recording status unavailable" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel></Border>
+<Border x:Name="RecordingBar" DockPanel.Dock="Top" Style="{StaticResource Panel}"><DockPanel><StackPanel DockPanel.Dock="Right" Orientation="Horizontal"><Button Content="New recording…" Click="StartRecording"/><Button Content="Stop recording…" Click="StopRecording"/><Button Content="Save summary…" Click="SaveSummary"/></StackPanel><TextBlock x:Name="RecordingStatus" Text="Recording status unavailable" TextWrapping="Wrap" VerticalAlignment="Center"/></DockPanel></Border>
 <StatusBar DockPanel.Dock="Bottom"><TextBlock x:Name="Footer" Text="Receiver and recorder run independently of this window."/></StatusBar>
-<Expander DockPanel.Dock="Bottom" Header="Events and diagnostics" IsExpanded="True" Margin="4"><ListBox x:Name="Events" Height="75" FontFamily="Consolas" FontSize="11"/></Expander>
+<Expander x:Name="EventList" DockPanel.Dock="Bottom" Header="Events and diagnostics" IsExpanded="True" Margin="4"><ListBox x:Name="Events" Height="75" FontFamily="Consolas" FontSize="11"/></Expander>
 <TabControl x:Name="Workspace" SelectionChanged="WorkspaceChanged" Margin="4">
 <TabItem Header="Live acquisition"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
 <Grid><Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -22,5 +22,6 @@
 <StackPanel DockPanel.Dock="Bottom"><Slider x:Name="Seek" Minimum="0" Maximum="1000" ValueChanged="SeekChanged"/><TextBlock x:Name="ReplayPosition"/><TextBox x:Name="ReplayEvents" IsReadOnly="True" Height="100" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap"/></StackPanel>
 <local:PlotView x:Name="ReplayPlot"/>
 </DockPanel></TabItem>
+<TabItem x:Name="WidebandItem" Header="Wideband node"><local:WidebandTab x:Name="Wideband"/></TabItem>
 </TabControl>
 </DockPanel></Window>

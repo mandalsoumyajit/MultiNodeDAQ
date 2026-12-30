@@ -4,6 +4,26 @@ Latest firmware update, September 14: output retries, bounded send servicing and
 
 Assessment of committed results through September 13, 2026. This documentation update adds no new acquisition or verification result. The [implementation plan](../../Software_Implementation_Plan.md) defines the acceptance gates.
 
+## Wideband node
+
+December 30, 2026. The service and the desktop app support the live stream of the wideband node. See [operation](wideband-operation.md) and [format](wideband-stream.md).
+
+| Part | Status | Evidence |
+| --- | --- | --- |
+| Stream format, unpacking, gap rules | Tested | Round trips, one gap for every cause, damaged records. Separately compared with the node's own Python code, which is not part of this repository |
+| Receiver, all modes, reconnection | Tested with a simulated node | Dropped blocks, disconnections, skipped samples, ADC restart, node restart, damaged data, outages and changes of mode |
+| Recording, readers, replay | Tested | Files hold the bytes that were sent. Readable after a forced stop, with a slow and with a full disk |
+| Load | Tested with a simulated node | One hour of three axes at 18.2 Mbit/s with recording and plots: no gaps, 0.12 cores, longest time without data 0.042 s. Two nodes at 18.3 Mbit/s each for 0.7 min: no gaps, 0.23 cores |
+| Desktop tab | Tested automatically | Not yet tried by an operator |
+| SCF of the motor band | Tested | Separately compared with the offline code for the recorded data |
+| Real node | First bench test of the service passed | The record is kept with the node, not in this repository |
+
+Still open:
+
+- The desktop window with the real node, used by an operator.
+
+Known limits: the SCF picture is a reduced preview in which narrow lines can be missed. The complex speed-controller band does not go to the Python worker, because the SCF code accepts real signals only.
+
 ## Position in the plan
 
 | Stage | Status | Evidence and remaining scope |

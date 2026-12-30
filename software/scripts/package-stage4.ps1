@@ -18,6 +18,7 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $taskRoot '../LICENSE') -Destination $OutputDirectory
     Copy-Item -LiteralPath (Join-Path $taskRoot 'docs/stage4-operation.md') -Destination $OutputDirectory
+    Copy-Item -LiteralPath (Join-Path $taskRoot 'docs/wideband-operation.md') -Destination $OutputDirectory
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-stage4.ps1') -Destination $OutputDirectory
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'demo-stage4.ps1') -Destination $OutputDirectory
     $taskFiles=Get-ChildItem -LiteralPath $OutputDirectory -File -Recurse | ForEach-Object { @{path=[IO.Path]::GetRelativePath($OutputDirectory,$_.FullName);sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash} }

@@ -11,6 +11,8 @@ public sealed class LocalApi : IAsyncDisposable
     private readonly Receiver receiver;
     public Action? ShutdownRequested {get;set;}
     private readonly Func<object?> recording;
+    private readonly WidebandHub wideband;
+    private readonly bool ownWideband;
     private readonly byte[] token;
     private readonly TcpListener listener;
     private readonly CancellationTokenSource stop=new();
@@ -23,8 +25,8 @@ public sealed class LocalApi : IAsyncDisposable
     private int disposed;
     private long settingsRevision;
     private JsonElement? analysisSettings;
-    public LocalApi(Receiver receiver,string token,int port=45101,Func<object?>? recording=null)
-    {Wire.Check(token.Length>=32 && token.Length<=256,"IPC token length");this.receiver=receiver;this.token=System.Text.Encoding.UTF8.GetBytes(token);this.recording=recording??(()=>null);listener=new(IPAddress.Loopback,port);}
+    public LocalApi(Receiver receiver,string token,int port=45101,Func<object?>? recording=null,WidebandHub? wideband=null)
+    {ownWideband=wideband is null;this.wideband=wideband??new(receiver.Live);Wire.Check(token.Length>=32 && token.Length<=256,"IPC token length");this.receiver=receiver;this.token=System.Text.Encoding.UTF8.GetBytes(token);this.recording=recording??(()=>null);listener=new(IPAddress.Loopback,port);}
     public int Port=>((IPEndPoint)listener.LocalEndpoint).Port;
     public void Start(){listener.Start();accept=Accept();}
     private async Task Accept()
@@ -65,7 +67,7 @@ public sealed class LocalApi : IAsyncDisposable
                     {
                         Wire.Check(op=="authenticate" && Metadata.Number(args,"protocol")==1 && Metadata.Text(args,"role") is "analysis" or "reader" or "gui","authentication required");
                         Wire.Check(CryptographicOperations.FixedTimeEquals(token,System.Text.Encoding.UTF8.GetBytes(Metadata.Text(args,"token"))),"authentication failed");authenticated=true;
-                        value=new{protocol=1,capabilities=new[]{"status","subscribe","node_command","result","analysis_settings","configure_analysis","preview","start_recording","stop_recording","shutdown"}};
+                        value=new{protocol=1,capabilities=new[]{"status","subscribe","node_command","result","analysis_settings","configure_analysis","preview","start_recording","stop_recording","shutdown"}.Concat(WidebandHub.Operations)};
                     }
                     else if(op=="status")
                     {
@@ -106,6 +108,7 @@ public sealed class LocalApi : IAsyncDisposable
                         var snapshot=JsonSerializer.SerializeToElement(receiver.Snapshot());Wire.Check(snapshot.GetProperty("units").EnumerateArray().Any(x=>x.GetProperty("unit").GetString()==u && x.GetProperty("session").GetString()==sid && x.GetProperty("connected").GetBoolean()),"session offline");
                         value=await receiver.CommandAsync(u,Metadata.Text(args,"op"),Metadata.Field(args,"args"),deadline.Token,sid);
                     }
+                    else if(op.StartsWith("wideband_",StringComparison.Ordinal))value=await wideband.Call(op,args)??throw new ContractException("unsupported operation");
                     else throw new ContractException("unsupported operation");
                 }
                 catch(Exception e) when(e is ContractException or TimeoutException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException){error=e.Message;}
@@ -127,5 +130,5 @@ public sealed class LocalApi : IAsyncDisposable
         catch(Exception e) when(e is IOException or SocketException or OperationCanceledException or ContractException or JsonException or InvalidOperationException or ObjectDisposedException){}
         finally{if(subscription is not null)receiver.Live.Remove(subscription);}
     }
-    public async ValueTask DisposeAsync(){if(Interlocked.Exchange(ref disposed,1)!=0)return;stop.Cancel();listener.Stop();if(accept is not null)await accept;Task[] tasks;lock(gate)tasks=clients.ToArray();await Task.WhenAll(tasks);stop.Dispose();}
+    public async ValueTask DisposeAsync(){if(Interlocked.Exchange(ref disposed,1)!=0)return;stop.Cancel();listener.Stop();if(accept is not null)await accept;Task[] tasks;lock(gate)tasks=clients.ToArray();await Task.WhenAll(tasks);if(ownWideband)await wideband.DisposeAsync();stop.Dispose();}
 }

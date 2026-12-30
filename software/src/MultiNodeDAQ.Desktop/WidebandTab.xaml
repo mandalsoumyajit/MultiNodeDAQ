@@ -1,0 +1,35 @@
+<UserControl x:Class="MultiNodeDAQ.Desktop.WidebandTab" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:MultiNodeDAQ.Desktop">
+<DockPanel>
+<Border DockPanel.Dock="Top" Style="{StaticResource Panel}"><DockPanel>
+<Border DockPanel.Dock="Right" x:Name="AlarmBox" CornerRadius="3" Background="#8894A5" MinWidth="130" MinHeight="46" Margin="8,0,0,0" VerticalAlignment="Center"><TextBlock x:Name="AlarmText" Text="NO DATA" Foreground="White" FontWeight="Bold" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+<StackPanel>
+<WrapPanel>
+<ComboBox x:Name="Nodes" MinWidth="130" SelectionChanged="NodeChanged" ToolTip="Wideband node"/>
+<Button Content="Node…" Click="EditNode" ToolTip="Add a node or change its address and access token"/>
+<ComboBox x:Name="Mode" MinWidth="190" SelectionChanged="SettingChanged" ToolTip="What the node sends"/>
+<ComboBox x:Name="Rate" MinWidth="110" SelectionChanged="SettingChanged" ToolTip="Applies to samples only. Bands always have their full rate"><ComboBoxItem Content="Automatic rate"/><ComboBoxItem Content="Always full rate"/><ComboBoxItem Content="Always half rate"/></ComboBox>
+<CheckBox x:Name="Packed" Content="Packed" IsChecked="True" Margin="6" VerticalAlignment="Center" Checked="SettingChanged" Unchecked="SettingChanged" ToolTip="Without loss. Off needs up to twice the data rate"/>
+<TextBlock Text="Centre (Hz)" VerticalAlignment="Center"/><TextBox x:Name="Centre" Text="0" Width="70" TextChanged="SettingChanged" ToolTip="Centre of the speed-controller band. 0 uses the setting of the node."/>
+<Button x:Name="ConnectButton" Content="Connect" Click="Connect"/><Button x:Name="DisconnectButton" Content="Disconnect" Click="Disconnect"/>
+<Button x:Name="RecordButton" Content="Start recording…" Click="Record"/><Button Content="Open recording…" Click="OpenRecording"/><Button x:Name="LiveButton" Content="Back to live" Click="BackToLive" Visibility="Collapsed"/>
+</WrapPanel>
+<TextBlock x:Name="Link" Text="Not connected" FontWeight="SemiBold" TextWrapping="Wrap"/>
+<TextBlock x:Name="Details" TextWrapping="Wrap" Foreground="#5D6B7E"/>
+</StackPanel></DockPanel></Border>
+<Border DockPanel.Dock="Bottom" x:Name="ReplayBar" Style="{StaticResource Panel}" Visibility="Collapsed"><DockPanel>
+<ComboBox x:Name="Tracks" SelectionChanged="TrackChanged"/><Button x:Name="PlayButton" Content="Play" Click="Play"/><Button Content="Export shown samples…" Click="Export"/><TextBlock x:Name="ReplayPosition" DockPanel.Dock="Right" MinWidth="170" VerticalAlignment="Center"/><Slider x:Name="Seek" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="SeekChanged"/>
+</DockPanel></Border>
+<WrapPanel DockPanel.Dock="Top">
+<TextBlock Text="Shown time" VerticalAlignment="Center"/><ComboBox x:Name="Span" SelectedIndex="2" SelectionChanged="ViewChanged"><ComboBoxItem Content="10 ms"/><ComboBoxItem Content="50 ms"/><ComboBoxItem Content="100 ms"/><ComboBoxItem Content="500 ms"/><ComboBoxItem Content="2 s"/></ComboBox>
+<ComboBox x:Name="Units" SelectedIndex="0" MinWidth="150" SelectionChanged="ViewChanged"><ComboBoxItem Content="ADC codes"/><ComboBoxItem Content="µV at the ADC input"/></ComboBox>
+<TextBlock Text="Spectrum of" VerticalAlignment="Center"/><ComboBox x:Name="Axis" SelectedIndex="0" MinWidth="60" SelectionChanged="ViewChanged"><ComboBoxItem Content="X"/><ComboBoxItem Content="Y"/><ComboBoxItem Content="Z"/></ComboBox>
+<ComboBox x:Name="Spectrum" SelectedIndex="0" MinWidth="170" SelectionChanged="ViewChanged"><ComboBoxItem Content="Both bands"/><ComboBoxItem Content="All frequencies"/><ComboBoxItem Content="SCF of the motor band"/></ComboBox>
+<Button x:Name="PauseButton" Content="Pause plots" Click="Pause"/><Button x:Name="PythonButton" Content="Start Python for SCF…" Click="StartPython"/>
+</WrapPanel>
+<ScrollViewer VerticalScrollBarVisibility="Auto"><Grid MinHeight="385" Height="{Binding ViewportHeight,RelativeSource={RelativeSource AncestorType=ScrollViewer}}"><Grid.RowDefinitions><RowDefinition Height="5*"/><RowDefinition Height="5*"/><RowDefinition Height="4*"/></Grid.RowDefinitions><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+<local:WidebandPlot x:Name="Wave" Grid.ColumnSpan="2" Margin="4,2"/>
+<local:WidebandPlot x:Name="Motor" Grid.Row="1" Margin="4,2"/><local:WidebandPlot x:Name="Speed" Grid.Row="1" Grid.Column="1" Margin="4,2"/>
+<DockPanel x:Name="ScfPanel" Grid.Row="1" Grid.ColumnSpan="2" Margin="4,2" Visibility="Collapsed"><TextBlock x:Name="ScfText" DockPanel.Dock="Bottom" TextWrapping="Wrap"/><local:PlotView x:Name="Scf"/></DockPanel>
+<local:WidebandPlot x:Name="Score" Grid.Row="2" Margin="4,2"/><local:WidebandPlot x:Name="Queue" Grid.Row="2" Grid.Column="1" Margin="4,2"/>
+</Grid></ScrollViewer>
+</DockPanel></UserControl>

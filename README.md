@@ -31,6 +31,7 @@ The [software guide](software/README.md) includes SDK setup and commands for run
 
 ## Documentation
 
+- [Wideband node: live view, detector, recording](software/docs/wideband-operation.md)
 - [Recording, verification and replay](software/docs/stage2-operation.md)
 - [Implementation roadmap](Software_Implementation_Plan.md)
 - [Base-station architecture](Base_Station_Software_Plan.md)

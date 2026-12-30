@@ -15,11 +15,12 @@ static class Program
     static int checks;
     static void Check(bool value,string message){checks++;if(!value)throw new Exception(message);}
     static JsonElement Json(object value)=>JsonSerializer.SerializeToElement(value);
-    [STAThread] static void Main()
+    [STAThread] static void Main(string[] args)
     {
         string root=Path.GetFullPath(".artifacts/stage4/test-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try
         {
+            if(args.Contains("wideband")){new App().InitializeComponent();WidebandTabTests.Run(root,Check);Console.WriteLine($"PASS: {checks} assertions of the wideband tab. Artifacts: {root}");return;}
             string aliasPath=Path.Combine(root,"aliases.json");
             string firstUnit="4D4E442D5049434F895DFE4DF2C37EC4",secondUnit="4D4E442D5049434F1A0D3F9F4FDF64D9";
             var aliases=new UnitAliases(aliasPath);aliases.Load();
@@ -82,6 +83,7 @@ static class Program
             plot.Data=new("alpha (Hz)","frequency (Hz)",Enumerable.Range(0,64).Select(i=>(double)i).ToArray(),[],[],heat,Enumerable.Range(0,32).Select(i=>(double)i).ToArray());
             for(int i=0;i<ms.Length;i++){var sw=Stopwatch.StartNew();plot.InvalidateVisual();plot.UpdateLayout();var target=new RenderTargetBitmap(800,220,96,96,PixelFormats.Pbgra32);target.Render(plot);ms[i]=sw.Elapsed.TotalMilliseconds;}
             Check(ms.Max()<200,"SCF drawing within refresh budget");
+            WidebandTabTests.Run(root,Check);
             File.WriteAllText(Path.Combine(root,"report.json"),JsonSerializer.Serialize(new{checks,scf_render_median_ms=ms.Order().ElementAt(25),scf_render_max_ms=ms.Max(),runtime=System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription},new JsonSerializerOptions{WriteIndented=true}));
             Console.WriteLine($"PASS: {checks} Stage 4 assertions. Artifacts: {root}");
         }

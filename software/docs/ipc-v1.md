@@ -57,4 +57,8 @@ The GUI uses status with compact=true, analysis_unit and analysis_session to req
 - shutdown: no args. Acknowledges request acceptance; the host then stops and drains acquisition, closes recording, and exits.
 - status.analysis entries include rejection when a worker rejected a requested revision. The rejection is retained even if old valid results resume; cleared on a new configuration request or successful current-revision application.
 
+## Wideband node
+
+The operations `wideband_*` are described in [wideband stream and recording format](wideband-stream.md#local-interface).
+
 All additions retain authentication, framing, request correlation, CRC and loopback restrictions. Their effects belong to the host, not the lifetime of a GUI connection.

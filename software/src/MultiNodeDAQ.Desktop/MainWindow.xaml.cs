@@ -43,7 +43,7 @@ public partial class MainWindow : Window
         if(int.TryParse(Environment.GetEnvironmentVariable("MULTINODEDAQ_IPC_PORT"),out int configured))port=configured;
         if(token.Length<32)token=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
         try{aliases.Load();}catch(Exception e){AddEvent("Aliases could not be loaded: "+e.Message);}
-        api=new(port,token);timer.Tick+=async(_,_)=>{if(playing&&Workspace.SelectedIndex==1)await Run(AdvanceReplay);};timer.Tick+=async(_,_)=>await Poll();Loaded+=async(_,_)=>{timer.Start();await Poll();};
+        api=new(port,token);Wideband.Attach(()=>api,AddEvent,Path.GetDirectoryName(aliasPath)!,StartWidebandPython);Wideband.AlarmChanged=a=>WidebandItem.Header=a==""?"Wideband node":"Wideband node: ALARM";timer.Tick+=async(_,_)=>{if(playing&&Workspace.SelectedIndex==1)await Run(AdvanceReplay);};timer.Tick+=async(_,_)=>await Poll();timer.Tick+=async(_,_)=>{if(!closing)await Wideband.Poll(Workspace.SelectedIndex==2);};Loaded+=async(_,_)=>{timer.Start();await Poll();};
     }
     private void SaveProfile(){Directory.CreateDirectory(Path.GetDirectoryName(profile)!);File.WriteAllText(profile,JsonSerializer.Serialize(new{port,token}));}
     private void AddEvent(string message){if(message.Length>2000)message=message[..2000]+"…";Events.Items.Insert(0,DateTime.Now.ToString("HH:mm:ss")+"  "+message);while(Events.Items.Count>100)Events.Items.RemoveAt(Events.Items.Count-1);}
@@ -160,7 +160,9 @@ public partial class MainWindow : Window
     }
     private void AxesChanged(object sender,RoutedEventArgs e){if(Wave is null)return;Wave.VisibleAxes=[XVisible.IsChecked==true,YVisible.IsChecked==true,ZVisible.IsChecked==true];Wave.InvalidateVisual();}
     private void AnalysisViewChanged(object sender,SelectionChangedEventArgs e){if(Spectrum is null||AnalysisAxis is null)return;if(ReferenceEquals(sender,AnalysisAxis)){history.Clear();lastResult="";}if(!paused)RenderAnalysis();}
-    private void WorkspaceChanged(object sender,SelectionChangedEventArgs e){if(!ReferenceEquals(e.Source,Workspace))return;if(Workspace.SelectedIndex==0){playing=false;if(PlayButton is not null)PlayButton.Content="Play";}}
+    private void WorkspaceChanged(object sender,SelectionChangedEventArgs e){if(!ReferenceEquals(e.Source,Workspace))return;
+        if(RecordingBar is not null&&EventList is not null){bool wide=Workspace.SelectedIndex==2;RecordingBar.Visibility=wide?Visibility.Collapsed:Visibility.Visible;EventList.IsExpanded=!wide;} // the wideband tab has its own recording and needs the height
+        if(Workspace.SelectedIndex==0){playing=false;if(PlayButton is not null)PlayButton.Content="Play";}}
     private void PausePlots(object sender,RoutedEventArgs e){paused=!paused;PauseButton.Content=paused?"Resume plots":"Pause plots";}
     private async Task Run(Func<Task> action){try{await action();}catch(Exception e){AddEvent(e.Message);MessageBox.Show(this,e.Message,"MultiNodeDAQ",MessageBoxButton.OK,MessageBoxImage.Warning);}}
     private async void StartRecording(object sender,RoutedEventArgs e)=>await Run(async()=>
@@ -228,12 +230,21 @@ public partial class MainWindow : Window
     private static string? FindSoftware(){var d=new DirectoryInfo(AppContext.BaseDirectory);while(d is not null){if(File.Exists(Path.Combine(d.FullName,"MultiNodeDAQ.slnx")))return d.FullName;d=d.Parent;}return null;}
     private async void StartPython(object sender,RoutedEventArgs e)=>await Run(async()=>
     {
-        if(Selected is not {} n)throw new InvalidOperationException("Select a connected unit first.");
+        if(Selected is not {} n)throw new InvalidOperationException("Select a connected unit first.");await LaunchPython(n.Unit,n.Label);
+    });
+    private async Task StartWidebandPython(string unit,string label,uint rate)
+    {
+        // Window lengths that divide evenly, so that the whole grid is used.
+        double df=rate/3200.0*(1+1e-9);await api.Call("configure_analysis",new{settings=new{rate,df,dalpha=5,max_frequency=5000,max_alpha=1000,hop_fraction=.25,pair_batch=256}},stop.Token);AddEvent($"Analysis settings changed to {rate} S/s for the motor band. They apply to all workers.");
+        await LaunchPython(unit,label+", motor band","--rate",rate.ToString(),"--df",df.ToString("R",System.Globalization.CultureInfo.InvariantCulture));
+    }
+    private async Task LaunchPython(string unit,string label,params string[] extra)
+    {
         var choose=new OpenFileDialog{Title="Select Python from the installed optional analysis environment",Filter="Python executable|python.exe"};string? root=FindSoftware();if(root is not null)choose.InitialDirectory=Path.Combine(root,".venv","Scripts");if(choose.ShowDialog(this)!=true)return;
         if(python is {HasExited:false}){python.Kill();await python.WaitForExitAsync();}python?.Dispose();
-        var info=new ProcessStartInfo(choose.FileName){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};info.Environment["MULTINODEDAQ_IPC_TOKEN"]=token;foreach(string arg in new[]{"-m","multinodedaq.worker","--port",port.ToString(),"--units",n.Unit})info.ArgumentList.Add(arg);
-        python=Process.Start(info)??throw new IOException("Python did not start");python.ErrorDataReceived+=(_,a)=>{if(a.Data is {} text)Dispatcher.InvokeAsync(()=>AddEvent("Python: "+text));};python.OutputDataReceived+=(_,a)=>{if(a.Data is {} text)Dispatcher.InvokeAsync(()=>AddEvent("Python: "+text));};python.BeginErrorReadLine();python.BeginOutputReadLine();AddEvent("Python launched for "+n.Label+"; waiting for valid result.");
-    });
+        var info=new ProcessStartInfo(choose.FileName){UseShellExecute=false,CreateNoWindow=true,RedirectStandardError=true,RedirectStandardOutput=true};info.Environment["MULTINODEDAQ_IPC_TOKEN"]=token;foreach(string arg in new[]{"-m","multinodedaq.worker","--port",port.ToString(),"--units",unit}.Concat(extra))info.ArgumentList.Add(arg);
+        python=Process.Start(info)??throw new IOException("Python did not start");python.ErrorDataReceived+=(_,a)=>{if(a.Data is {} text)Dispatcher.InvokeAsync(()=>AddEvent("Python: "+text));};python.OutputDataReceived+=(_,a)=>{if(a.Data is {} text)Dispatcher.InvokeAsync(()=>AddEvent("Python: "+text));};python.BeginErrorReadLine();python.BeginOutputReadLine();AddEvent("Python launched for "+label+"; waiting for valid result.");
+    }
     private void SaveSummary(object sender,RoutedEventArgs e)
     {
         var save=new SaveFileDialog{Filter="JSON report|*.json",FileName="MultiNodeDAQ-summary.json"};if(save.ShowDialog(this)!=true)return;
