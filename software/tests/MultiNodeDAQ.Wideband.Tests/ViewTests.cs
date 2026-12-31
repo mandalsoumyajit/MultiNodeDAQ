@@ -23,7 +23,7 @@ static class ViewTests
         for(uint i=0;i<100;i++)
         {
             double arrived=1000+i*each+(i%3)*.004;if(i is >=40 and <80)arrived=1000+80*each; // 5.2 s without a connection
-            v.Add(new WidebandReport(false,i,i*32768UL,i*32768UL*192,32868,8,1,i,0,0,60,0,0,[[],[]],[[[]],[[]]],[]),arrived);
+            v.Add(new WidebandReport(false,i,i*32768UL,i*32768UL*192,32870,8,1,i,0,0,60,0,0,[[],[]],[[[]],[[]]],[]),arrived);
         }
         var s=StreamTests.Json(v.Snapshot(.1,0,"bands",1000+99*each)).GetProperty("history");var t=s.GetProperty("score_time").EnumerateArray().Select(x=>x.GetDouble()).ToArray();
         T.Check(t.Length==100 && t.Select((x,i)=>Math.Abs(x-(i-99)*each)).Max()<.01,"late reports at their own times");
@@ -32,15 +32,26 @@ static class ViewTests
     private static void Changed()
     {
         var hello=new{rate=250_000,axes=1};void To(WidebandView v,string mode)=>v.Add(WidebandNote.Create("settings",new{request=new{mode},hello}),0);
-        WidebandReport Report(ulong first)=>new(false,1,first,first*192,32868,8,1,3,0,0,60,0,0,[[],[]],[[[]],[[]]],[]);string Content(WidebandView v)=>Look(v).GetProperty("content").GetString()!;
+        WidebandReport Report(ulong first)=>new(false,1,first,first*192,32870,8,1,3,0,0,60,0,0,[[],[]],[[[]],[[]]],[]);string Content(WidebandView v)=>Look(v).GetProperty("content").GetString()!;
         foreach(var (mode,late,want) in new[]{("DetectorLines",0UL,"none"),("DetectorBandsOnAlarm",0UL,"bands"),("DetectorBandsOnAlarm",1_000_000UL,"none"),("DetectorAndBands",1_000_000UL,"bands")})
         {
-            var v=new WidebandView();To(v,mode);for(int c=0;c<3;c++)v.Add(Block(c,65536,8,32868,new int[512]),1);v.Add(Report(65536+late),2);T.Check(Content(v)==want,$"{mode}, report {late} samples later: {Content(v)}");
+            var v=new WidebandView();To(v,mode);for(int c=0;c<3;c++)v.Add(Block(c,65536,8,32870,new int[512]),1);v.Add(Report(65536+late),2);T.Check(Content(v)==want,$"{mode}, report {late} samples later: {Content(v)}");
+        }
+    }
+    /// <summary>The noise floor lies at the frequencies of its blocks: 64 bins each, from bin 0 and from bin 2880.</summary>
+    private static void Floor()
+    {
+        var v=new WidebandView();v.Begin(250_000,1);double[] motor=new double[41],speed=new double[53];motor[10]=speed[35]=40;const double bin=250_000/8d/8192;
+        v.Add(new WidebandReport(false,1,0,0,32870,8,1,3,0,0,60,0,0,[[],[]],[[motor],[speed]],[]),1);
+        foreach(var (name,want) in new[]{("motor",(640+31.5)*bin),("speed",250_000*102/1024d+(2880+35*64+31.5-4096)*bin)})
+        {
+            var p=Look(v).GetProperty("spectra").EnumerateArray().Single(s=>s.GetProperty("name").GetString()==name);var db=p.GetProperty("floor_db").EnumerateArray().Select(x=>x.GetDouble()).ToArray();double got=p.GetProperty("floor_hz")[Array.IndexOf(db,db.Max())].GetDouble();
+            T.Check(Math.Abs(got-want)<.01,$"noise floor of the {name} band: {got:F0} Hz for {want:F0} Hz");
         }
     }
     public static void Run()
     {
-        Late();Changed();
+        Late();Changed();Floor();
         foreach(var (rate,size) in new[]{(250_000,65_536),(390_625,98_304)})
         {
             int step=rate==250_000?8:12;double df=(double)rate/size;int word=step==8?100:64;double centre=(double)rate*word/1024;

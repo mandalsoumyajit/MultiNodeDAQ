@@ -59,6 +59,8 @@ public sealed record WidebandRequest(WidebandMode Mode=WidebandMode.DetectorAndS
 public static class WidebandWire
 {
     public const int Port=39062,BlockHeader=36,MaxPayload=6144,RequestSize=44,HelloSize=16,StateSize=46,ReportHeader=40,TokenSize=32,MaxReport=4096;
+    /// <summary>The noise floor of the speed band starts at this bin of 8192. That of the motor band starts at 0.</summary>
+    public const int SpeedFloorBin=2880;
     public const double TickHz=48e6,VoltsPerCode=2.5/8388608;
     private static uint U16(ReadOnlySpan<byte> b,int p)=>BinaryPrimitives.ReadUInt16BigEndian(b[p..]);
     private static uint U32(ReadOnlySpan<byte> b,int p)=>BinaryPrimitives.ReadUInt32BigEndian(b[p..]);

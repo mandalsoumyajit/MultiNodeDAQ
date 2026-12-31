@@ -157,7 +157,7 @@ public sealed class WidebandView
             double up=k==1?SpeedDb:0,bin=rate/r.Step/8192,origin=k==1?WidebandWire.Centre(r.Band,rate)-4096*bin:0;
             foreach(var l in r.Lines[k])if(l.Hz>=from && l.Hz<=to)lines.Add(new{hz=l.Hz,db=l.LevelDb[axis]+up,surprise=l.Surprise});
             if(name=="full" || (name=="speed")==(k==1))for(int i=0;i<r.Floor[k][axis].Length;i++)
-            {double f=origin+(64*i+31.5)*bin;if(r.Floor[k][axis][i]>-30 && f>=from && f<=to){floorHz.Add(f);floorDb.Add(r.Floor[k][axis][i]+up);}} // -30 is "not measured or less"
+            {double f=origin+((k==1?WidebandWire.SpeedFloorBin:0)+64*i+31.5)*bin;if(r.Floor[k][axis][i]>-30 && f>=from && f<=to){floorHz.Add(f);floorDb.Add(r.Floor[k][axis][i]+up);}} // -30 is "not measured or less"
         }
         return new{name,from_hz=from,to_hz=to,resolution_hz=df,measured=level is not null,hz,db,lines,floor_hz=floorHz,floor_db=floorDb};
     }

@@ -88,7 +88,7 @@ public sealed class WidebandSimulator : IAsyncDisposable
         bool alarm=AlarmAt(first/(double)s.Rate);bool full=!Brief;double df=(double)s.Rate/signal.Decimation/8192,centre=word*(double)s.Rate/1024;
         var lines=new[]{new List<(double Hz,double Amplitude)>(),[]};
         if(alarm && full)foreach(var l in signal.Lines){if(l.Hz<11_000)lines[0].Add(l);else if(Math.Abs(l.Hz-centre)<11_000)lines[1].Add((l.Hz,l.Amplitude/2));} // the band filter halves it
-        int[] floors=full?[64,128]:[0,0];byte[] b=new byte[40+s.Axes*(floors[0]+floors[1])+(lines[0].Count+lines[1].Count)*(6+4*s.Axes)+4];
+        int[] floors=full?[41,53]:[0,0];byte[] b=new byte[40+s.Axes*(floors[0]+floors[1])+(lines[0].Count+lines[1].Count)*(6+4*s.Axes)+4];
         b[0]=(byte)'D';b[1]=(byte)'1';b[2]=1;b[3]=(byte)(alarm?1:0);P32(b,4,number);P48(b.AsSpan(8),first);P48(b.AsSpan(14),Ticks(first));P16(b,20,32768+word);b[22]=(byte)signal.Decimation;b[23]=(byte)s.Axes;
         P16(b,24,(alarm?160+10*Math.Sin(number):3+2*Math.Sin(number)+.25*reloads)*64);P16(b,26,(alarm?9:2)*64);P16(b,28,alarm?WidebandSignal.MotorHz*16:0);P16(b,30,60_000);P16(b,32,480);
         for(int k=0;k<2;k++){b[36+k]=(byte)lines[k].Count;b[38+k]=(byte)floors[k];}

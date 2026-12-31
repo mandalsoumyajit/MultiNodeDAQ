@@ -122,7 +122,7 @@ public partial class WidebandTab : UserControl
             foreach(var x in status.GetProperty("nodes").EnumerateArray())if(x.GetProperty("node").GetProperty("name").GetString() is {} name&&profiles.All(p=>p.Name!=name)){profiles.Add(new(name,x.GetProperty("node").GetProperty("host").GetString()!,x.GetProperty("node").GetProperty("port").GetInt32(),""));ShowProfiles(Nodes.SelectedItem as string??name);} // connected by another program
             var mine=status.GetProperty("nodes").EnumerateArray().FirstOrDefault(x=>x.GetProperty("node").GetProperty("name").GetString()==Current?.Name);
             if(mine.ValueKind==JsonValueKind.Undefined){last=null;UpdateButtons();Link.Text=Current is null?"Add a node with \"Node…\" to begin.":"Not connected";Link.Foreground=Brushes.DarkSlateGray;Details.Text=RecordText(r);if(!paused)foreach(var p in new[]{Wave,Motor,Speed,Score,Queue})p.Data=null;return;}
-            string wanted=Current!.Name;var view=await api().Call("wideband_view",new{name=wanted,seconds=Seconds,axis=Axis.SelectedIndex,spectrum=Wanted});if(Current?.Name!=wanted)return;
+            string wanted=Current!.Name;var view=await api().Call("wideband_view",new{name=wanted,seconds=Seconds,axis=Axis.SelectedIndex,spectrum=Wanted});if(Current?.Name!=wanted||archive is not null)return; // a recording was opened meanwhile
             last=view;UpdateButtons();LinkText(view.GetProperty("node"),r);if(!paused)Show(view);if(Spectrum.SelectedIndex==2&&!paused)await ShowScf(mine);
         }
         catch(Exception e) when(e is IOException or System.Net.Sockets.SocketException or OperationCanceledException or ContractException)
@@ -248,7 +248,9 @@ public partial class WidebandTab : UserControl
                 double at=Math.Min(position,t.Seconds),seconds=Seconds;int axis=Axis.SelectedIndex;string wanted=Wanted;
                 var reply=await Task.Run(()=>
                 {
-                    var view=new WidebandView();view.Begin(t.Rate,t.Axes);foreach(var (_,x) in a.Read(t,at-WidebandView.KeepSeconds,at))view.Add(x,double.NaN);
+                    var view=new WidebandView();view.Begin(t.Rate,t.Axes);ulong shown=0;foreach(var (_,x) in a.Read(t,at-WidebandView.KeepSeconds,at)){if(x is WidebandReport early&&t.Ahead.Any(y=>y.Report.First==early.First))continue;if(x is WidebandReport r)shown=r.First;view.Add(x,double.NaN);}
+                    // After an outage the reports arrive before the samples. Each is shown at its own time.
+                    if(t.Ahead.LastOrDefault(y=>y.Position<=at&&y.Position>at-WidebandView.KeepSeconds).Report is {} late&&late.First>shown)view.Add(late,double.NaN);
                     view.Load(t.Scores.Where(s=>s.Time>=at-WidebandView.HistorySeconds&&s.Time<=at),t.Queue.Where(s=>s.Time>=at-WidebandView.HistorySeconds&&s.Time<=at));return JsonSerializer.SerializeToElement(new{view=view.Snapshot(seconds,axis,wanted,at)});
                 });
                 if(archive!=a)return;

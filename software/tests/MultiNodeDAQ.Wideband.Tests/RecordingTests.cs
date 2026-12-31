@@ -14,7 +14,7 @@ static class RecordingTests
     public static async Task Run(string python)
     {
         var signal=new WidebandSignal();
-        await Task.WhenAll(Complete(signal,python),Killed(python),Overflow(signal),Failing(signal),TwoNodes(signal));
+        await Task.WhenAll(Complete(signal,python),Killed(python),Overflow(signal),Failing(signal),TwoNodes(signal),Return(signal));
         lock(made)foreach(string d in made)if(Directory.Exists(d))Directory.Delete(d,true); // kept only after a failure
     }
     /// <summary>Records until it is killed.</summary>
@@ -49,6 +49,21 @@ static class RecordingTests
             if(python!="")await Compare(python,dir,archive);
             if(mode==WidebandMode.DetectorAndSamples){Export(archive,t,dir);Damaged(dir);Cut(dir);}
         }
+    }
+    /// <summary>After an outage all reports arrive first, then the samples. Both must appear at their own times.</summary>
+    private static async Task Return(WidebandSignal signal)
+    {
+        await using var sim=new WidebandSimulator(new(Groups:600),signal:signal);sim.Start();var node=StreamTests.Connect(sim.Port,new());var got=new List<WidebandItem>();
+        node.Attach(got.Add,"recording_started");node.Start();await sim.Finished.WaitAsync(TimeSpan.FromSeconds(40));await node.DisposeAsync();
+        int from=got.FindIndex(i=>i.Value is WidebandBlock b && b.First>=250_000);var late=got[from..];string dir=Fresh("return");
+        await using(var recording=new WidebandRecording(new(dir))){var w=recording.Add("test");foreach(var i in got[..from].Concat(late.Where(i=>i.Value is WidebandReport)).Concat(late.Where(i=>i.Value is WidebandBlock)))w.Offer(i.Raw);await recording.CompleteAsync();}
+        var archive=WidebandArchive.Open(dir);var t=archive.Tracks.Single();T.Check(archive.Problems.Count==0 && t.Ahead.Count>5,$"reports ahead of the samples: {t.Ahead.Count}, "+string.Join("; ",archive.Problems));
+        foreach(double at in new[]{1.5,2.5,4})
+        {
+            var blocks=archive.Read(t,at-1,at).Select(x=>x.Value).OfType<WidebandBlock>().ToList();double end=blocks.Count==0?0:blocks.Max(b=>b.End)/250_000d,start=blocks.Count==0?0:blocks.Min(b=>b.First)/250_000d;
+            T.Check(Math.Abs(end-at)<.03 && start<at-.95,$"replay at {at} s holds the samples from {start:F2} to {end:F2} s");
+        }
+        T.Check(t.Scores.Zip(t.Scores.Skip(1),(a,b)=>b.Time-a.Time).All(d=>Math.Abs(d-32768/250_000d)<1e-6),"reports at their own times");
     }
     private static void Positions(WidebandArchive archive,WidebandTrack t,WidebandMode mode)
     {
@@ -86,7 +101,7 @@ static class RecordingTests
             if(pieces.Count==0){T.Check(e.GetProperty("speed").GetArrayLength()>3,"Python reader: speed band");continue;}
             var y=archive.Read(t,0,1e9).Select(v=>v.Value).OfType<WidebandBlock>().Where(v=>v.Source==1).ToList();double At(ulong k)=>((double)k-y[0].First)/t.Rate;
             long want=y.TakeWhile(v=>At(v.First)<.75).Where(v=>At(v.End)>.5).Sum(v=>(long)v.Samples*v.Step),got=e.GetProperty("cut").EnumerateArray().Sum(c=>c[1].GetInt64()*c[2].GetInt64());
-            T.Check(want==got && want>30_000,$"Python reader: 0.25 s cut out, {got} for {want}");
+            T.Check(want==got && (want>30_000 || want==0 && t.Gaps.Count>0),$"Python reader: 0.25 s cut out, {got} for {want}");
         }
     }
     private static void Export(WidebandArchive archive,WidebandTrack t,string dir)

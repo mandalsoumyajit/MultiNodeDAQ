@@ -58,6 +58,10 @@ static class WidebandTabTests
         else Console.WriteLine("SKIPPED: SCF in the wideband tab, no Python environment.");
         Get<ComboBox>("Mode").SelectedIndex=5;Pump(tab.ConnectAsync());Follow(1.2);check(Plot("Wave")!.Series.Length==0 && Plot("Motor")!.Marks!.Length==3,"reports only");Picture("wideband-reports");
         Pump(client.Call("wideband_stop_recording",new{},timeoutSeconds:20));Pump(tab.Open(recording));check(Text("Link").StartsWith("REPLAY") && Text("Details").StartsWith("Complete"),"recording opened: "+Text("Link")+Text("Details"));
+        for(int i=0;i<12;i++) // a live update that is on its way must not write into the replay
+        {
+            ((Button)tab.FindName("LiveButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Pump(Task.Delay(120));var update=tab.Poll();Pump(Task.Delay(i));Pump(tab.Open(recording));Pump(update);Pump(Task.Delay(60));check(Text("Link").StartsWith("REPLAY"),"replay stays: "+Text("Link"));
+        }
         Get<ComboBox>("Axis").SelectedIndex=0;Get<Slider>("Seek").Value=2.9;Pump(tab.DrawReplay());Pump(Task.Delay(300));check(Plot("Motor")!.Marks!.Length==3 && Text("ReplayPosition").StartsWith("2.90"),"replay shows samples and reports: "+Text("ReplayPosition"));Picture("wideband-replay");
         Get<Slider>("Seek").Value=.3;Pump(tab.DrawReplay());Follow(.3);check(Text("AlarmText")=="ALARM Node 1","a replay without an alarm does not hide the live one: "+Text("AlarmText"));
         ((Button)tab.FindName("LiveButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Follow(.3);check(!Text("Link").StartsWith("REPLAY"),"back to live");

@@ -22,6 +22,8 @@ Each record ends with a CRC-32 (that of zlib) of everything before it.
 
 ### Reports after a return
 
+The noise floor has one value for every 64 of 8192 bins. The first block starts at 0 Hz in the motor band, and at bin 2880 in the speed-controller band, whose centre is bin 4096.
+
 A client that returns within 10 s gets the reports of the outage, up to 128 of them (16 s). A few that it already has can come again. The service leaves these out, counts them as `repeated_reports`, and does not record them.
 
 ### Gaps
@@ -66,6 +68,7 @@ A folder with `manifest.json` and files `NODE-00000.wblog`, `NODE-00001.wblog`, 
 - `manifest.json` has `state` (`recording`, `complete`, `faulted`), `errors` and the SHA-256 of each finished file. It is written at the start and at the end.
 - Without `segment_end`, the program was stopped. Everything up to the last complete record is valid. The files are flushed to disk every second.
 - A reader has to accept unknown events.
+- After an outage, reports can stand in the file before samples of an earlier time. The sample index gives the right order.
 - The access token is not stored.
 
 Reader: `WidebandArchive` in C#.
