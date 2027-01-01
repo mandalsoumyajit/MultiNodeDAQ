@@ -4,12 +4,12 @@ using MultiNodeDAQ.Protocol;
 namespace MultiNodeDAQ.Acquisition;
 
 public sealed record WidebandOptions(string Name,string Host,byte[] Token,WidebandRequest Request,int Port=WidebandWire.Port,
-    double SilenceSeconds=4,double HelloSeconds=5,double ConnectSeconds=2,double RetrySeconds=.5);
+    double SilenceSeconds=4,double HelloSeconds=5,double ConnectSeconds=2,double RetrySeconds=.5,WidebandPlace? Place=null);
 
-/// <summary>One received record: a WidebandBlock, WidebandState, WidebandReport or WidebandNote. Arrived is a Stopwatch time.</summary>
+/// <summary>One received record: a WidebandBlock, WidebandState, WidebandReport, WidebandStatus or WidebandNote. Arrived is a Stopwatch time.</summary>
 public readonly record struct WidebandItem(object Value,long Arrived)
 {
-    public byte[] Raw=>Value switch{WidebandBlock b=>b.Raw,WidebandState s=>s.Raw,WidebandReport r=>r.Raw,WidebandNote n=>n.Raw,_=>throw new InvalidOperationException()};
+    public byte[] Raw=>Value switch{WidebandBlock b=>b.Raw,WidebandState s=>s.Raw,WidebandReport r=>r.Raw,WidebandStatus s=>s.Raw,WidebandNote n=>n.Raw,_=>throw new InvalidOperationException()};
 }
 
 /// <summary>Connection to one wideband node: reads, checks, finds gaps, reconnects. Consumers get every record
@@ -21,26 +21,40 @@ public sealed class WidebandNode : IAsyncDisposable
     private readonly List<Action<WidebandItem>> consumers=[];
     private WidebandOptions options;
     private CancellationTokenSource? connection;
+    private Action? goodbye;            // ends the connection in order, without losing what is on its way
+    private bool extra;private long extraSince; // the service has added the bands to what the user asked for
+    private double level=double.NegativeInfinity; // of the lines in an alarm, in dB
+    private WidebandRequest? running;   // what the node was last asked for
+    private byte alarms;private long lasting; // the last eight reports, one bit each, and the time when an alarm was last seen to last
+    private double? wantedSince;private int old; // blocks were asked for from a node that sent none, and the number of older ones left out
     private Task? run;
     private WidebandLedger ledger=new();
     private WidebandHello? hello;
     private WidebandState? state;
     private WidebandReport? report;
+    private WidebandStatus? power;       // state of the whole node, also in standby
+    private long powerTime;
+    private int powerCount;             // since the connection
+    private long alarmed;               // time of the last report with an alarm
+    private bool knowsStandby;          // the node has confirmed standby, so it also knows status records
     private readonly Queue<(uint Number,ulong First,ulong Tick)> lately=[];  // reports that the node may send again
     private uint? repeated;             // number of the last repeated report on this connection
     private bool returning;             // no new report yet on this connection
     private string status="connecting",problem="";
     private bool connected,changed;
-    private long connects,damaged,bytes,records,reports,missingReports,repeatedReports,unexplained;
+    private long connects,losses,damaged,bytes,records,reports,missingReports,repeatedReports,unexplained;
     private double longestSilence,longestWork;
     private long since,lastRecord;
     private readonly ulong[] good=new ulong[12],missing=new ulong[12];
     private readonly long[] gapCount=new long[12];
     private readonly Queue<(long Time,long Bytes)> rate=[];
-    private readonly Queue<(long Slot,double Least)> delays=[];
-    private double delay;
+    private readonly WidebandTime time=new();
+    private double? delay;              // of the last record, above the usual one
+    private double? alarmBegan;         // middle of the first report of the last alarm, on the PC clock
+    private readonly Queue<WidebandHeard> heard=[]; // the last reports, for the comparison with other nodes
     private readonly Queue<WidebandGap> recent=[];
     private readonly List<WidebandGap> undecided=[];
+    private int channel;                // of the Wi-Fi, 0 until the node has told it
     private uint droppedBefore;
     private bool brokenSince;           // a connection ended since the last state record
     public WidebandNode(WidebandOptions options){options.Request.Check();Wire.Check(options.Token.Length==WidebandWire.TokenSize,"access token must have 32 characters");Wire.Check(options.Name.Length is >=1 and <=64,"node name");this.options=options;}
@@ -56,12 +70,35 @@ public sealed class WidebandNode : IAsyncDisposable
     /// <summary>Asks for another mode. This needs a new connection.</summary>
     public void Change(WidebandRequest request)
     {
-        request.Check();lock(gate){if(options.Request==request)return;options=options with{Request=request};changed=true;connection?.Cancel();}
+        request.Check();lock(gate){if(options.Request==request)return;var before=Effective;options=options with{Request=request};extra&=request.Mode==WidebandMode.DetectorLines;if(Effective!=before)Renew();}
     }
-    private object Context()=>new{node=options.Name,host=options.Host,port=options.Port,request=Describe(options.Request),
+    /// <summary>Tells where the node stands. Null if this is not known.</summary>
+    public void Put(WidebandPlace? place){place?.Check();lock(gate)options=options with{Place=place};}
+    /// <summary>The last reports, or null if the node sends none that can be compared. Short reports have no lines.</summary>
+    internal WidebandEar? Ear(){lock(gate)return connected && options.Request.Detects && options.Request.Mode!=WidebandMode.DetectorBrief && heard.Count>0?new(options.Name,options.Place,heard.ToArray()):null;}
+    /// <summary>Writes a note into the recording of this node.</summary>
+    internal void Tell(string name,object details){lock(gate)if(connected)Note(name,details);}
+    /// <summary>Adds the bands to the reports, or takes them away again. The detector of the node goes on.</summary>
+    public void GiveBands(bool give){lock(gate){if(extra==give || give && options.Request.Mode!=WidebandMode.DetectorLines)return;extra=give;extraSince=Stopwatch.GetTimestamp();Renew();}}
+    private WidebandRequest Effective=>extra?options.Request with{Mode=WidebandMode.DetectorAndBands}:options.Request;
+    private void Renew(){changed=true;if(goodbye is null)connection?.Cancel();else goodbye();}
+    /// <summary>Whether the detector of the node goes on from one request to the other, with the numbers of its reports.</summary>
+    private static bool SameReports(WidebandRequest? a,WidebandRequest b)=>a is not null && a.Detects && b.Detects && a.CentreHz==b.CentreHz && a.MainsHz==b.MainsHz && (a.Mode==WidebandMode.DetectorBrief)==(b.Mode==WidebandMode.DetectorBrief);
+    internal WidebandLoad Load()
+    {
+        lock(gate)
+        {
+            long now=Stopwatch.GetTimestamp();int? rssi=state?.Rssi??power?.Rssi;
+            return new(options.Name,channel,options.Request,hello?.Axes??3,lasting==0?double.PositiveInfinity:Stopwatch.GetElapsedTime(lasting,now).TotalSeconds,level,rssi<new WidebandRequest(WidebandMode.DetectorAndBands).WeakBelow,extra?Stopwatch.GetElapsedTime(extraSince,now).TotalSeconds:null,Mbit(now));
+        }
+    }
+    private object Context()=>new{node=options.Name,host=options.Host,port=options.Port,request=Describe(Effective),bands_by_service=extra,
         hello=hello is null?null:new{rate=hello.Rate,axes=hello.Axes,queue_limit=hello.QueueLimit,detector=hello.Detector,spectra=hello.Spectra},connected,session=Session.ToString("N")};
     public static object Describe(WidebandRequest r)=>new{mode=r.Mode.ToString(),rate=r.Rate.ToString(),packed=r.Packed,centre_hz=r.CentreHz,mains_hz=r.MainsHz,queue_limit=r.QueueLimit,options=r.Options};
-    private void Send(object value,long now){foreach(var c in consumers)c(new(value,now));}
+    private static double Seconds(long stopwatch)=>stopwatch/(double)Stopwatch.Frequency;
+    /// <summary>UTC for a time of the steady PC clock.</summary>
+    internal static DateTimeOffset? Utc(double? pc)=>pc is {} t?DateTimeOffset.UtcNow.AddSeconds(t-Seconds(Stopwatch.GetTimestamp())):null;
+    private void Send(object value,long now){if(time.Add(value,Seconds(now)) is {} late)delay=late;foreach(var c in consumers)c(new(value,now));}
     private void Note(string name,object details)=>Send(WidebandNote.Create(name,details),Stopwatch.GetTimestamp());
 
     private async Task Run()
@@ -78,8 +115,8 @@ public sealed class WidebandNode : IAsyncDisposable
                 if(stop.IsCancellationRequested)break;
                 lock(gate)
                 {
-                    if(connected){if(!changed)Note("disconnected",new{reason});brokenSince=true;since=Stopwatch.GetTimestamp();}
-                    connected=false;status=changed?"changing mode":"reconnecting";problem=changed?"":reason;
+                    if(connected){if(!changed){losses++;Note("disconnected",new{reason});}brokenSince=true;since=Stopwatch.GetTimestamp();}
+                    connected=false;power=null;powerCount=0;status=changed?"changing mode":"reconnecting";problem=changed?"":reason;
                     if(changed)continue;
                 }
                 // After a minute without success the node is probably off, so ask less often.
@@ -91,12 +128,12 @@ public sealed class WidebandNode : IAsyncDisposable
     }
     private async Task<string> Connection()
     {
-        WidebandOptions o;CancellationTokenSource own;
+        WidebandOptions o;CancellationTokenSource own;bool tell;
         lock(gate)
         {
             // A new mode takes effect here. Its first block may be of another kind, so nothing before it counts.
-            if(changed){changed=false;Note("settings",Context());ledger=new();Session=Guid.NewGuid();report=null;undecided.Clear();}
-            o=options;connection=own=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
+            if(changed){changed=false;Note("settings",Context());ledger=new();Session=Guid.NewGuid();if(!SameReports(running,Effective)){report=null;alarms=0;heard.Clear();}wantedSince=SameReports(running,Effective) && !running!.HasBlocks && Effective.HasBlocks?Seconds(Stopwatch.GetTimestamp()):null;old=0;undecided.Clear();}
+            running=Effective;o=options with{Request=running};tell=knowsStandby;connection=own=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
         }
         using(own)
         try
@@ -104,22 +141,31 @@ public sealed class WidebandNode : IAsyncDisposable
             using var client=new TcpClient();client.NoDelay=true;
             if(!await Within(o.ConnectSeconds,t=>client.ConnectAsync(o.Host,o.Port,t).AsTask(),own.Token))return "no answer from "+o.Host;
             var stream=client.GetStream();byte[] greeting=new byte[WidebandWire.HelloSize];int got=0;
-            await stream.WriteAsync(WidebandWire.Request(o.Request,o.Token),own.Token);
+            await stream.WriteAsync(WidebandWire.Request(o.Request,o.Token,tell),own.Token);
             // The node leaves a dead connection for a new client after 2.5 s without an acknowledgement.
             bool closed=false;
             bool answered=await Within(o.HelloSeconds,async t=>{while(got<greeting.Length){int n=await stream.ReadAsync(greeting.AsMemory(got),t);if(n==0){closed=true;return;}got+=n;}},own.Token);
             if(!answered)return "connected, but the node does not start the stream";
             if(closed)return "the node refused: wrong access token, or its FPGA is not running";
-            var h=WidebandWire.ParseHello(greeting);
+            var h=WidebandWire.ParseHello(greeting);bool standby=o.Request.Mode==WidebandMode.Standby;
+            if(standby && h.QueueLimit!=0)
+            {
+                // Older firmware starts a stream instead. Without a client it stops after 10 s. Trying again would start it again.
+                client.Close();lock(gate){hello=h;status="stopped";problem="the firmware of this node has no standby";}
+                await Task.Delay(Timeout.Infinite,own.Token);
+            }
             lock(gate)
             {
-                hello=h;connected=true;status="streaming";problem="";connects++;state=null;returning=true;repeated=null;long now=Stopwatch.GetTimestamp();lastRecord=now;rate.Clear();delays.Clear();
+                hello=h;connected=true;knowsStandby|=standby;if(standby)lately.Clear();status=standby?"standby":"streaming";problem="";connects++;state=null;returning=true;repeated=null;long now=Stopwatch.GetTimestamp();lastRecord=now;rate.Clear();delay=null;
                 Note("connected",Context());
+                // The node closes the connection when it sees the goodbye. Until then its last records still arrive.
+                goodbye=()=>{try{client.Client.Shutdown(SocketShutdown.Send);own.CancelAfter(500);}catch(Exception e) when(e is SocketException or ObjectDisposedException){own.Cancel();}};
+                if(changed)goodbye();
             }
             await Read(stream,o,own.Token);return "the node closed the connection";
         }
-        catch(TimeoutException){return $"nothing received for {o.SilenceSeconds:G3} s";}
-        finally{lock(gate)connection=null;}
+        catch(TimeoutException e){return e.Message;}
+        finally{lock(gate){connection=null;goodbye=null;}}
     }
     private static async Task<bool> Within(double seconds,Func<CancellationToken,Task> action,CancellationToken token)
     {
@@ -128,12 +174,13 @@ public sealed class WidebandNode : IAsyncDisposable
     }
     private async Task Read(NetworkStream stream,WidebandOptions o,CancellationToken token)
     {
-        byte[] buffer=new byte[1<<18];int start=0,end=0;
+        byte[] buffer=new byte[1<<18];int start=0,end=0;bool standby=o.Request.Mode==WidebandMode.Standby;
         while(true)
         {
             if(buffer.Length-end<WidebandNote.MaxLength/64){buffer.AsSpan(start,end-start).CopyTo(buffer);end-=start;start=0;}
             long asked=Stopwatch.GetTimestamp();int n=0;
-            if(!await Within(o.SilenceSeconds,async t=>n=await stream.ReadAsync(buffer.AsMemory(end),t),token)){lock(gate)longestSilence=Math.Max(longestSilence,o.SilenceSeconds);throw new TimeoutException();}
+            double patience=o.SilenceSeconds;if(standby)lock(gate)patience=Math.Max(patience,2.5*(power?.EverySeconds??10)); // only the status arrives
+            if(!await Within(patience,async t=>n=await stream.ReadAsync(buffer.AsMemory(end),t),token)){if(!standby)lock(gate)longestSilence=Math.Max(longestSilence,patience);throw new TimeoutException($"nothing received for {patience:G3} s");}
             long now=Stopwatch.GetTimestamp();if(n==0)return;
             end+=n;
             while(true)
@@ -142,7 +189,7 @@ public sealed class WidebandNode : IAsyncDisposable
                 byte[] raw=buffer.AsSpan(start,length).ToArray();start+=length;Take(raw,now);
             }
             double silent=Stopwatch.GetElapsedTime(asked,now).TotalSeconds,work=Stopwatch.GetElapsedTime(now).TotalSeconds;
-            lock(gate){longestSilence=Math.Max(longestSilence,silent);longestWork=Math.Max(longestWork,work);}
+            lock(gate){if(!standby)longestSilence=Math.Max(longestSilence,silent);longestWork=Math.Max(longestWork,work);}
         }
     }
     private void Take(byte[] raw,long now)
@@ -155,17 +202,25 @@ public sealed class WidebandNode : IAsyncDisposable
             {
                 case (byte)'S':
                 {
-                    var b=WidebandWire.ParseBlock(raw);Send(b,now);
+                    var b=WidebandWire.ParseBlock(raw);
+                    // The FPGA keeps the last blocks that nobody fetched, and the node sends them first. They would only make a gap.
+                    if(wantedSince is {} since)
+                    {
+                        if(time.Pc(time.Run,WidebandTime.First(b.Tick))<since-.5){old++;break;}
+                        wantedSince=null;if(old>0)Note("old_blocks_left_out",new{blocks=old});
+                    }
+                    Send(b,now);
                     if(ledger.Add(b) is {} gap)Gap(gap);
-                    good[b.Source]+=(ulong)(b.Samples*b.Step);Delay(b,now);break;
+                    good[b.Source]+=(ulong)(b.Samples*b.Step);break;
                 }
                 case (byte)'G':
                 {
-                    var s=WidebandWire.ParseState(raw);Send(s,now);state=s;
+                    var s=WidebandWire.ParseState(raw);Send(s,now);state=s;channel=s.Channel;
                     foreach(var g in undecided)Count(g.Cause=="gateway" && !brokenSince && s.Dropped==droppedBefore?g with{Cause="not sent"}:g);
                     undecided.Clear();brokenSince=false;droppedBefore=s.Dropped;
-                    Note("time",new{stopwatch_ns=((UInt128)now*1_000_000_000/(ulong)Stopwatch.Frequency).ToString()});break;
+                    var f=time.Fastest();Note("time",new{stopwatch_ns=((UInt128)now*1_000_000_000/(ulong)Stopwatch.Frequency).ToString(),clock=f is {} c?new{node=c.Node,pc=c.Pc,utc=Utc(c.Pc)}:null});break;
                 }
+                case (byte)'N':power=WidebandWire.ParseStatus(raw);powerTime=now;powerCount++;Send(power,now);break;
                 default:
                 {
                     var r=WidebandWire.ParseReport(raw);var key=(r.Number,r.First,r.Tick);
@@ -176,11 +231,14 @@ public sealed class WidebandNode : IAsyncDisposable
                     Send(r,now);reports++;
                     // Short reports leave most frames out on purpose.
                     if(options.Request.Mode!=WidebandMode.DetectorBrief && report is {} p && r.Number>p.Number && r.Tick>p.Tick)missingReports+=r.Number-p.Number-1;
-                    report=r;break;
+                    alarms=(byte)(alarms<<1|(r.Alarm?1:0));if(System.Numerics.BitOperations.PopCount(alarms)>=WidebandBudget.Lasting)lasting=now;
+                    if(hello is {} h && time.Pc(time.Run,time.Middle(r)) is {} middle){if(heard.Count>0 && heard.Last().Time>=middle)heard.Clear();heard.Enqueue(new(middle,r,h.Rate));if(heard.Count>2*WidebandSources.Window)heard.Dequeue();}
+                    report=r;if(r.Alarm){if(alarmed==0 || Stopwatch.GetElapsedTime(alarmed,now).TotalSeconds>2){alarmBegan=time.Pc(time.Run,time.Middle(r));level=double.NegativeInfinity;}alarmed=now;double l=Level(r);level=double.IsFinite(level)&&double.IsFinite(l)?level+.3*(l-level):Math.Max(level,l);}break;
                 }
             }
         }
     }
+    private static double Level(WidebandReport r)=>10*Math.Log10(r.Lines.Sum(b=>b.Sum(l=>l.LevelDb.Sum(d=>Math.Pow(10,d/10)))));
     private void Gap(WidebandGap g)
     {
         if(g.Samples is null)Session=Guid.NewGuid();
@@ -193,31 +251,38 @@ public sealed class WidebandNode : IAsyncDisposable
         recent.Enqueue(g);while(recent.Count>256)recent.Dequeue();
         Note("gap",new{source=g.Source,before_block=g.Before,start=g.Start.ToString(),samples=g.Samples,ticks=g.Ticks,skipped_blocks=g.Skipped,cause=g.Cause});
     }
-    /// <summary>Delay above the fastest block of the last five minutes. The clocks are not synchronised, so only this difference is known.</summary>
-    private void Delay(WidebandBlock b,long now)
-    {
-        double late=now/(double)Stopwatch.Frequency-(b.Tick/WidebandWire.TickHz+b.Samples*b.Step/(double)hello!.Rate);long slot=now/(10*Stopwatch.Frequency);
-        if(delays.Count==0 || delays.Last().Slot!=slot)delays.Enqueue((slot,late));
-        else if(late<delays.Last().Least){var all=delays.ToArray();all[^1]=(slot,late);delays.Clear();foreach(var d in all)delays.Enqueue(d);}
-        while(delays.Peek().Slot<slot-30)delays.Dequeue();
-        delay=late-delays.Min(d=>d.Least);if(Math.Abs(delay)>3600)delays.Clear();
-    }
     public object Snapshot()
     {
         lock(gate)
         {
             long now=Stopwatch.GetTimestamp();int worst=Enumerable.Range(0,12).MaxBy(i=>missing[i]*1024+(ulong)gapCount[i]);
-            double seconds=rate.Count>1?Math.Max(.25,Stopwatch.GetElapsedTime(rate.Peek().Time,now).TotalSeconds):1;
             return new
             {
-                name=options.Name,host=options.Host,port=options.Port,status,problem,connected,session=Session.ToString("N"),unit=WidebandBands.UnitOf(options.Name),request=Describe(options.Request),
+                name=options.Name,host=options.Host,port=options.Port,status,problem,connected,session=Session.ToString("N"),unit=WidebandBands.UnitOf(options.Name),request=Describe(options.Request),bands_by_service=extra,
                 rate=hello?.Rate,axes=hello?.Axes,detector=hello?.Detector,spectra=hello?.Spectra,
-                mbit_per_second=connected?rate.Sum(r=>r.Bytes)*8e-6/seconds:0,age_seconds=lastRecord==0?(double?)null:Stopwatch.GetElapsedTime(lastRecord,now).TotalSeconds,
-                delay_ms=connected?delay*1000:(double?)null,connections=connects,damaged_records=damaged,records,bytes,longest_silence_seconds=longestSilence,longest_processing_seconds=longestWork,
+                mbit_per_second=Mbit(now),age_seconds=lastRecord==0?(double?)null:Stopwatch.GetElapsedTime(lastRecord,now).TotalSeconds,
+                delay_ms=connected?delay*1000:null,drift_ppm=time.DriftPpm,connections=connects,lost_connections=losses,damaged_records=damaged,records,bytes,longest_silence_seconds=longestSilence,longest_processing_seconds=longestWork,
                 gaps=gapCount[worst],missing_samples=missing[worst],received_samples=good.Max(),unexplained_gaps=unexplained,
                 last_gap=recent.LastOrDefault(g=>g.Cause!="not sent") is {} g?new{samples=g.Samples,cause=g.Cause,ms=hello is null?null:g.Samples*1000.0/hello.Rate}:null,
-                reports,missing_reports=missingReports,repeated_reports=repeatedReports,alarm=report?.Alarm,score=report?.Score,
+                reports,missing_reports=missingReports,repeated_reports=repeatedReports,alarm=options.Request.Detects?report?.Alarm:null,score=report?.Score,
+                power=power is {} w?new{activity=w.Activity.ToString(),asleep=w.Asleep,count=powerCount,rssi=w.Rssi,power_dbm=w.PowerDbm,uptime_seconds=w.UptimeMs/1000.0,every_seconds=w.EverySeconds,age_seconds=Stopwatch.GetElapsedTime(powerTime,now).TotalSeconds,
+                    supply=w.Supply?.Select((r,i)=>new{name=new[]{"input","fpga","gateway"}[i],volts=r.Volts,amperes=r.Amperes}).ToArray(),celsius=w.Celsius,humidity=w.Humidity}:null,
                 gateway=state is {} s?new{rssi=s.Rssi,queued=s.Queued,limit=s.Limit,peak=s.Peak,half=s.Half,power_dbm=s.PowerDbm,dropped=s.Dropped,fpga_skipped=s.Lost,bad=s.Bad,retries=s.Retries,resyncs=s.Resyncs,links=s.Links,channel=s.Channel,refused=s.Refused,memory_kb=s.MemoryKb,memory_low_kb=s.MemoryLowKb,uptime_seconds=s.UptimeMs/1000.0,stream_load=s.StreamLoad,spectra_load=s.SpectraLoad}:null
+            };
+        }
+    }
+    private double Mbit(long now)=>!connected?0:rate.Sum(r=>r.Bytes)*8e-6/Math.Max(1,rate.Count>1?Stopwatch.GetElapsedTime(rate.Peek().Time,now).TotalSeconds:1); // the first blocks arrive together
+    /// <summary>The few values for a list of many nodes.</summary>
+    public object Overview()
+    {
+        lock(gate)
+        {
+            long now=Stopwatch.GetTimestamp();double? Age(long t)=>t==0?null:Math.Round(Stopwatch.GetElapsedTime(t,now).TotalSeconds,1);bool standby=options.Request.Mode==WidebandMode.Standby;
+            return new
+            {
+                name=options.Name,host=options.Host,port=options.Port,mode=options.Request.Mode.ToString(),bands_by_service=extra,status,problem,connected,asleep=power?.Asleep,alarm=options.Request.Detects?report?.Alarm:null,alarm_age_seconds=Age(alarmed),alarm_began=Utc(alarmBegan),report_time=report is {} last?Utc(time.Pc(time.Run,time.Middle(last))):null,
+                score=report is {} r?Math.Round(r.Score,1):(double?)null,motor_hz=report is {MotorHz:>0} m?Math.Round(m.MotorHz,1):(double?)null,rssi=standby?power?.Rssi:state?.Rssi??power?.Rssi,
+                x_m=options.Place?.X,y_m=options.Place?.Y,correction_db=options.Place?.CorrectionDb,mbit_per_second=Math.Round(Mbit(now),4),gaps=gapCount.Max(),missing_reports=missingReports,age_seconds=Age(lastRecord)
             };
         }
     }

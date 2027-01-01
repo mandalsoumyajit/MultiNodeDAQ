@@ -3,15 +3,20 @@ using MultiNodeDAQ.Protocol;
 using MultiNodeDAQ.Recording;
 namespace MultiNodeDAQ.Acquisition;
 
-/// <summary>All wideband nodes of the service, their recording and the operations for clients.</summary>
+/// <summary>All wideband nodes of the service, their recording and the operations for clients. Their number has no fixed limit.</summary>
 public sealed class WidebandHub(LiveHub live) : IAsyncDisposable
 {
     private sealed record Entry(WidebandNode Node,WidebandDecoder Decoder);
-    public const int MaxNodes=8;
+    private const int MostInStatus=400;  // a reply holds 2 MB
     private readonly SemaphoreSlim turn=new(1);
     private readonly object gate=new();
     private readonly Dictionary<string,Entry> nodes=[];
     private WidebandRecording? recording;
+    private WidebandBudget budget=new();
+    private readonly CancellationTokenSource stop=new();
+    private Task? watching;
+    private bool shared;                // the rule was set
+    private readonly WidebandSources sources=new();
     private readonly Dictionary<string,Action<WidebandItem>> recorders=[];
     public bool Active{get{lock(gate)return nodes.Count>0;}}
     public bool Failed{get{lock(gate)return recording?.Failed??false;}}
@@ -21,22 +26,28 @@ public sealed class WidebandHub(LiveHub live) : IAsyncDisposable
         Wire.Check(File.Exists(path),"token file not found: "+path);Wire.Check(new FileInfo(path).Length<=256,"this is not a token file: "+path);
         byte[] b=System.Text.Encoding.ASCII.GetBytes(File.ReadAllText(path).Trim());Wire.Check(b.Length==WidebandWire.TokenSize,"the token file must hold 32 characters: "+path);return b;
     }
+    /// <summary>A connected node keeps its token, so that another program can start and stop it. Never for another address.</summary>
+    private byte[] KnownToken(string name,string host,int port)
+    {
+        lock(gate){Wire.Check(nodes.TryGetValue(name,out var e) && e.Node.Options.Host==host && e.Node.Options.Port==port,"token file missing");return e!.Node.Options.Token;}
+    }
     public async Task ConnectAsync(WidebandOptions o)
     {
-        o.Request.Check();await turn.WaitAsync();
+        o.Request.Check();o.Place?.Check();await turn.WaitAsync();
         try
         {
             Entry? old;lock(gate)nodes.TryGetValue(o.Name,out old);
-            if(old is not null && old.Node.Options is var p && p.Host==o.Host && p.Port==o.Port && p.Token.AsSpan().SequenceEqual(o.Token)){old.Node.Change(o.Request);return;}
-            lock(gate)Wire.Check(old is not null || nodes.Count<MaxNodes,"up to 8 wideband nodes");
+            if(old is not null && old.Node.Options is var p && p.Host==o.Host && p.Port==o.Port && p.Token.AsSpan().SequenceEqual(o.Token)){old.Node.Put(o.Place);old.Node.Change(o.Request);return;}
             lock(gate)Wire.Check(!nodes.Values.Any(e=>e.Node.Name!=o.Name && e.Node.Options.Host==o.Host && e.Node.Options.Port==o.Port),"this node is connected under another name, and it accepts only one client");
             if(old is not null)await Remove(o.Name);
-            var node=new WidebandNode(o);var entry=new Entry(node,new(node,live));lock(gate){nodes[o.Name]=entry;Record(entry);}
+            var node=new WidebandNode(o);var entry=new Entry(node,new(node,live));lock(gate){nodes[o.Name]=entry;Record(entry);watching??=Task.Run(Watch);}
             node.Start();
         }
         finally{turn.Release();}
     }
     public async Task DisconnectAsync(string name){await turn.WaitAsync();try{await Remove(name);}finally{turn.Release();}}
+    /// <summary>All at the same time, because each one may take a moment. Names that are not connected are left out.</summary>
+    public async Task DisconnectAsync(IEnumerable<string> names){await turn.WaitAsync();try{string[] known;lock(gate)known=names.Distinct().Where(nodes.ContainsKey).ToArray();await Task.WhenAll(known.Select(Remove));}finally{turn.Release();}}
     private async Task Remove(string name)
     {
         Entry? e;lock(gate){Wire.Check(nodes.Remove(name,out e),"no wideband node "+name);}
@@ -47,6 +58,53 @@ public sealed class WidebandHub(LiveHub live) : IAsyncDisposable
         if(recorders.ContainsKey(e.Node.Name) || recording?.TryAdd(e.Node.Name) is not {} w)return;
         Action<WidebandItem> take=i=>w.Offer(i.Raw);recorders[e.Node.Name]=take;e.Node.Attach(take,"recording_started");
     }
+    /// <summary>From now on the service shares the data rate of each Wi-Fi channel by this rule.</summary>
+    public void Share(WidebandBudget rule){rule.Check();lock(gate){budget=rule;shared=true;}}
+    /// <summary>Five times a second: puts the detections of all nodes together, and shares the data rate.</summary>
+    private async Task Watch()
+    {
+        try
+        {
+            while(true)
+            {
+                await Task.Delay(200,stop.Token);WidebandNode[] all;WidebandBudget rule;bool share;lock(gate){all=nodes.Values.Select(e=>e.Node).ToArray();rule=budget;share=shared;}
+                Combine(all);if(!share)continue;
+                var chosen=rule.Choose(all.Select(n=>n.Load()).ToArray());
+                // Take the bands away first, so that the sum stays within the limit.
+                foreach(var n in all.OrderBy(n=>chosen.Contains(n.Name)))n.GiveBands(chosen.Contains(n.Name));
+            }
+        }
+        catch(OperationCanceledException){}
+    }
+    private void Combine(WidebandNode[] all)
+    {
+        var ears=all.Select(n=>n.Ear()).OfType<WidebandEar>().ToArray();double now=Now;var notes=new List<(string Node,object Details)>();
+        lock(sources)
+        {
+            foreach(var t in sources.Update(ears,now))notes.Add((t.Found.Members[0].Name,Describe(t,true)));
+            // Once a second into the recording of the strongest node, so that it can be seen later what was known at the time.
+            foreach(var t in sources.Current)if(t.Last==now && now-t.Told>=1){t.Told=now;notes.Add((t.Found.Members[0].Name,Describe(t,false)));}
+        }
+        foreach(var (name,details) in notes)all.FirstOrDefault(n=>n.Name==name)?.Tell("source",details);
+    }
+    private static double Now=>System.Diagnostics.Stopwatch.GetTimestamp()/(double)System.Diagnostics.Stopwatch.Frequency;
+    private static object Describe(WidebandSourceTrack t,bool over)
+    {
+        var f=t.Found;double? M(double? v)=>v is {} x?Math.Round(x,1):null;
+        return new{id=t.Id,ended=over,began=WidebandNode.Utc(t.Began),time=WidebandNode.Utc(f.Time),motor_hz=f.MotorHz>0?Math.Round(f.MotorHz,1):(double?)null,x_m=M(f.X),y_m=M(f.Y),radius_m=M(f.Radius),evenly_strong=f.Even,
+            nodes=f.Members.Select(m=>new{name=m.Name,level_db=Math.Round(m.Level,1),alarm=m.Alarm}).ToArray()};
+    }
+    /// <summary>The sources that nodes hear now, and the last ones that are over, with their way.</summary>
+    public object Sources()
+    {
+        lock(sources)
+        {
+            object One(WidebandSourceTrack t,bool over)=>new{source=Describe(t,over),seconds=Math.Round(t.Found.Time-t.Began,1),all_nodes=t.Nodes.Order(StringComparer.Ordinal).ToArray(),path=t.Path.Where((_,i)=>(t.Path.Count-1-i)%(1+t.Path.Count/120)==0).Select(p=>new[]{Math.Round(p.Time-t.Began,2),Math.Round(p.X,1),Math.Round(p.Y,1),Math.Round(p.Radius,1)}).ToArray()};
+            return new{current=sources.Current.Select(t=>One(t,false)).ToArray(),ended=sources.Ended.Select(t=>One(t,true)).ToArray()};
+        }
+    }
+    private object Shared()=>new{set=shared,automatic=budget.Automatic,mbit_per_second=budget.Mbit,most=budget.Most,
+        channels=nodes.Values.Select(e=>e.Node.Load()).Where(n=>n.Request.Mode!=WidebandMode.Standby).GroupBy(n=>n.Channel).OrderBy(g=>g.Key).Select(g=>new{channel=g.Key,nodes=g.Count(),mbit_per_second=Math.Round(g.Sum(n=>n.Mbit),3),bands=g.Where(n=>n.ExtraAge is not null).Select(n=>n.Name).ToArray()}).ToArray()};
     public object StartRecording(string directory)
     {
         lock(gate)
@@ -62,11 +120,13 @@ public sealed class WidebandHub(LiveHub live) : IAsyncDisposable
         if(r is null)return null;
         await r.CompleteAsync();return r.Snapshot();
     }
-    public object Snapshot(){lock(gate)return new{nodes=nodes.Values.Select(e=>new{node=e.Node.Snapshot(),motor_session=e.Decoder.MotorSession,display_skipped=e.Decoder.Skipped}).ToArray(),recording=recording?.Snapshot()};}
+    /// <param name="name">Only this node. Null for all.</param>
+    public object Snapshot(string? name=null){lock(gate)return new{nodes=nodes.Values.Where(e=>name is null || e.Node.Name==name).Select(e=>new{node=e.Node.Snapshot(),motor_session=e.Decoder.MotorSession,display_skipped=e.Decoder.Skipped}).ToArray(),recording=recording?.Snapshot()};}
+    public object Overview(){lock(gate)return new{nodes=nodes.Values.Select(e=>e.Node.Overview()).ToArray(),recording=recording?.Overview(),budget=Shared()};}
     public object View(string name,double seconds,int axis,string spectrum)
     {
         Entry? e;lock(gate)Wire.Check(nodes.TryGetValue(name,out e),"no wideband node "+name);
-        return new{node=e!.Node.Snapshot(),display_skipped=e.Decoder.Skipped,view=e.Decoder.View.Snapshot(seconds,axis,spectrum,e.Decoder.Now)};
+        return new{node=e!.Node.Snapshot(),motor_session=e.Decoder.MotorSession,display_skipped=e.Decoder.Skipped,view=e.Decoder.View.Snapshot(seconds,axis,spectrum,e.Decoder.Now)};
     }
     public static WidebandRequest ReadRequest(JsonElement a)
     {
@@ -79,16 +139,42 @@ public sealed class WidebandHub(LiveHub live) : IAsyncDisposable
         var r=new WidebandRequest(Pick("mode",WidebandMode.DetectorAndSamples),Pick("rate",WidebandRate.Automatic),!a.TryGetProperty("packed",out _)||Metadata.Bool(a,"packed"),(int)Number("centre_hz",0),(int)Number("mains_hz",60));
         r.Check();return r;
     }
+    /// <summary>A program that says nothing about the position leaves it as it is. Null takes it away.</summary>
+    private WidebandPlace? ReadPlace(JsonElement a,string name)
+    {
+        bool x=a.TryGetProperty("x_m",out var vx),y=a.TryGetProperty("y_m",out var vy);Wire.Check(x==y,"x_m and y_m belong together");
+        if(!x)lock(gate)return nodes.TryGetValue(name,out var e)?e.Node.Options.Place:null;
+        if(vx.ValueKind==JsonValueKind.Null && vy.ValueKind==JsonValueKind.Null)return null;
+        double Value(JsonElement v,string key){Wire.Check(v.ValueKind==JsonValueKind.Number,"number "+key);return v.GetDouble();}
+        var p=new WidebandPlace(Value(vx,"x_m"),Value(vy,"y_m"),a.TryGetProperty("correction_db",out var c)?Value(c,"correction_db"):0);p.Check();return p;
+    }
+    private async Task<string> Connect(JsonElement a)
+    {
+        string host=Metadata.Text(a,"host").Trim(),name=a.TryGetProperty("name",out _)?Metadata.Text(a,"name").Trim():host;Wire.Check(host.Length is >0 and <=253 && Uri.CheckHostName(host)!=UriHostNameType.Unknown,"host name or address");
+        int port=a.TryGetProperty("port",out _)?(int)Metadata.Number(a,"port"):WidebandWire.Port;string file=a.TryGetProperty("token_file",out _)?Metadata.Text(a,"token_file"):"";
+        await ConnectAsync(new(name,host,file==""?KnownToken(name,host,port):ReadToken(file),ReadRequest(a),port,Place:ReadPlace(a,name)));return name;
+    }
+    private static JsonElement.ArrayEnumerator List(JsonElement a,string key){var v=Metadata.Field(a,key);Wire.Check(v.ValueKind==JsonValueKind.Array && v.GetArrayLength()>0,"list "+key);return v.EnumerateArray();}
     /// <summary>Operations of the local interface. Returns null for an unknown one.</summary>
     public async Task<object?> Call(string op,JsonElement a)
     {
         switch(op)
         {
-            case "wideband_connect":
-                string host=Metadata.Text(a,"host").Trim(),name=a.TryGetProperty("name",out _)?Metadata.Text(a,"name").Trim():host;Wire.Check(host.Length is >0 and <=253 && Uri.CheckHostName(host)!=UriHostNameType.Unknown,"host name or address");
-                await ConnectAsync(new(name,host,ReadToken(Metadata.Text(a,"token_file")),ReadRequest(a),a.TryGetProperty("port",out _)?(int)Metadata.Number(a,"port"):WidebandWire.Port));return Snapshot();
-            case "wideband_disconnect":await DisconnectAsync(Metadata.Text(a,"name"));return Snapshot();
-            case "wideband_status":return Snapshot();
+            case "wideband_connect":return Snapshot(await Connect(a));
+            case "wideband_connect_many":
+                var problems=new List<object>();int count=0; // one node with a problem must not hold up the others
+                foreach(var n in List(a,"nodes"))
+                {
+                    count++;try{await Connect(n);}
+                    catch(Exception e) when(e is ContractException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException){problems.Add(new{index=count-1,name=n.ValueKind==JsonValueKind.Object && n.TryGetProperty("name",out var x)?x.ToString():"",error=e.Message});}
+                }
+                return new{requested=count,problems};
+            case "wideband_disconnect":string gone=Metadata.Text(a,"name");await DisconnectAsync(gone);return Snapshot(gone);
+            case "wideband_disconnect_many":await DisconnectAsync(List(a,"names").Select(x=>x.GetString()??"").ToArray());return Overview();
+            case "wideband_status":lock(gate)Wire.Check(a.TryGetProperty("name",out _) || nodes.Count<=MostInStatus,"too many nodes for one reply: ask for one by name, or use wideband_overview");return Snapshot(a.TryGetProperty("name",out _)?Metadata.Text(a,"name"):null);
+            case "wideband_overview":return Overview();
+            case "wideband_sources":return Sources();
+            case "wideband_budget":Share(new(Metadata.Bool(a,"automatic"),a.TryGetProperty("mbit_per_second",out _)?Metadata.Field(a,"mbit_per_second").GetDouble():20,a.TryGetProperty("most",out _)?(int)Metadata.Number(a,"most"):2));return Overview();
             case "wideband_view":
                 var axis=Metadata.Number(a,"axis");Wire.Check(axis<4,"axis 0 to 3");return View(Metadata.Text(a,"name"),Metadata.Field(a,"seconds").GetDouble(),(int)axis,a.TryGetProperty("spectrum",out _)?Metadata.Text(a,"spectrum"):"bands");
             case "wideband_start_recording":return StartRecording(Metadata.Text(a,"directory"));
@@ -96,9 +182,9 @@ public sealed class WidebandHub(LiveHub live) : IAsyncDisposable
             default:return null;
         }
     }
-    public static readonly string[] Operations=["wideband_connect","wideband_disconnect","wideband_status","wideband_view","wideband_start_recording","wideband_stop_recording"];
+    public static readonly string[] Operations=["wideband_connect","wideband_connect_many","wideband_disconnect","wideband_disconnect_many","wideband_overview","wideband_sources","wideband_budget","wideband_status","wideband_view","wideband_start_recording","wideband_stop_recording"];
     public async ValueTask DisposeAsync()
     {
-        await StopRecordingAsync();string[] names;lock(gate)names=nodes.Keys.ToArray();foreach(string n in names)await DisconnectAsync(n);
+        stop.Cancel();if(watching is not null)await watching;await StopRecordingAsync();string[] names;lock(gate)names=nodes.Keys.ToArray();await DisconnectAsync(names);
     }
 }

@@ -14,7 +14,7 @@ static class RecordingTests
     public static async Task Run(string python)
     {
         var signal=new WidebandSignal();
-        await Task.WhenAll(Complete(signal,python),Killed(python),Overflow(signal),Failing(signal),TwoNodes(signal),Return(signal));
+        await Task.WhenAll(Complete(signal,python),Killed(python),Overflow(signal),Failing(signal),TwoNodes(signal),Return(signal),StartStop(signal,python));
         lock(made)foreach(string d in made)if(Directory.Exists(d))Directory.Delete(d,true); // kept only after a failure
     }
     /// <summary>Records until it is killed.</summary>
@@ -163,6 +163,20 @@ static class RecordingTests
         await StreamTests.Until(()=>recording.Failed,10,"a full disk ends the recording");await Task.Delay(300);await recording.CompleteAsync();
         var a=WidebandArchive.Open(dir);T.Check(a.Intact && a.Tracks.Single().Blocks>50 && a.Problems.Any(x=>x.Contains("disk full")),"full disk: data before it stays readable");
         T.Check(StreamTests.Json(node.Snapshot()).GetProperty("gaps").GetInt64()==0,"a full disk does not disturb the reception");
+    }
+    /// <summary>Two short runs with standby between them. The node counts from 0 in each, and the pause takes no time in the recording.</summary>
+    private static async Task StartStop(WidebandSignal signal,string python)
+    {
+        await using var sim=new WidebandSimulator(new(StatusSeconds:1),signal:signal);sim.Start();var node=StreamTests.Connect(sim.Port,new(WidebandMode.Standby));string dir=Fresh("standby");var recording=new WidebandRecording(new(dir));
+        node.Start();await StreamTests.Until(()=>StreamTests.Json(node.Snapshot()).GetProperty("connected").GetBoolean(),4,"standby");node.Change(new());await Task.Delay(900);
+        var w=recording.Add("test");node.Attach(i=>w.Offer(i.Raw),"recording_started");await Task.Delay(1500);node.Change(new(WidebandMode.Standby));await Task.Delay(1300);node.Change(new());await Task.Delay(1500);await node.DisposeAsync();await recording.CompleteAsync();
+        var archive=WidebandArchive.Open(dir);var t=archive.Tracks.Single();var all=archive.Read(t,0,1e9).ToList();var blocks=all.Where(x=>x.Value is WidebandBlock{Source:0}).Select(x=>(x.Position,Block:(WidebandBlock)x.Value)).ToList();
+        int second=blocks.FindIndex(1,x=>x.Block.First<blocks[0].Block.First);double length=blocks.Sum(x=>(double)(x.Block.End-x.Block.First))/250_000;
+        T.Check(archive.Problems.Count==0 && t.Gaps.Count==0 && second>50 && blocks.Count-second>50,$"standby in a recording: {blocks.Count} blocks, second run from {second}, {t.Gaps.Count} gaps, "+string.Join("; ",archive.Problems));
+        // If a report comes first, the recording begins with the time that it covers, a little before the first block.
+        double blocksFrom=blocks[0].Position;T.Check(blocksFrom<.6 && Math.Abs(t.Seconds-blocksFrom-length)<.1 && blocks.Zip(blocks.Skip(1),(a,b)=>b.Position-a.Position).All(d=>d is >-1e-9 and <.05),$"both runs follow each other: {t.Seconds:F2} s of {length:F2} s, first block at {blocksFrom:F2} s");
+        T.Check(all.Any(x=>x.Value is WidebandStatus{Activity:WidebandActivity.Standby}) && all.Any(x=>x.Value is WidebandStatus{Activity:WidebandActivity.Full}),"the status is in the recording");
+        if(python!="")await Compare(python,dir,archive);
     }
     private static async Task TwoNodes(WidebandSignal signal)
     {

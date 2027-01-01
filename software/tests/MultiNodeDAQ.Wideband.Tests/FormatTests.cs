@@ -161,6 +161,12 @@ static class FormatTests
         T.Check(new WidebandRequest(WidebandMode.DetectorAndBands).Options==(2048u|1024u),"centre of the node");
         T.Check(new WidebandRequest(WidebandMode.Samples,WidebandRate.Half,false,MainsHz:50).Options==(2u|512u|16384u),"half rate, plain, 50 Hz");
         byte[] r=WidebandWire.Request(new(WidebandMode.Samples),"0123456789abcdef0123456789abcdef"u8);T.Check(r.Length==44 && r.AsSpan(0,12).SequenceEqual(new byte[]{65,88,50,83,0,0,3,120,0,0,0,0}),"request bytes");
+        byte[] Head(WidebandRequest q,bool status)=>WidebandWire.Request(q,"0123456789abcdef0123456789abcdef"u8,status)[4..12];
+        T.Check(Head(new(WidebandMode.Standby,CentreHz:25_000),false).SequenceEqual(new byte[]{0,1,3,120,0,0,0,0}) && Head(new(WidebandMode.Samples),true).SequenceEqual(new byte[]{0,2,3,120,0,0,0,0}),"request for standby and for the status");
+        // Written by the node's own Python definition
+        byte[] n=Convert.FromHexString("4E310102075BCD150A06B914139D0138FFFDFFF4137B00A0FB2E162E0FDD7246");var w=WidebandWire.ParseStatus(n);T.Check(WidebandWire.RecordLength(n)==32 && WidebandWire.Parse(n) is WidebandStatus,"status length");
+        T.Check(w is {Activity:WidebandActivity.DetectorOnly,UptimeMs:123456789,EverySeconds:10,Asleep:false,Rssi:-71,PowerDbm:20,Celsius:-12.34,Humidity:56.78} && w.Supply!.SequenceEqual(new WidebandRail[]{new(5.021,.312),new(-.003,-.012),new(4.987,.16)}),"status fields: "+w);
+        n[13]^=1;T.Reject(()=>WidebandWire.ParseStatus(n),"damaged status");
         T.Reject(()=>WidebandWire.Request(new(),"short"u8),"short token");T.Reject(()=>new WidebandRequest(QueueLimit:889).Check(),"queue limit");
     }
     private static void Transform()

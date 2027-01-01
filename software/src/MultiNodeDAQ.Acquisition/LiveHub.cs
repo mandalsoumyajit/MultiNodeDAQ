@@ -7,7 +7,9 @@ namespace MultiNodeDAQ.Acquisition;
 public sealed class LiveHub
 {
     private readonly object gate=new();
-    private readonly Dictionary<string,Dictionary<string,byte[]>> definitions=[];
+    private const int MostSessions=1024;
+    private sealed class Definitions:Dictionary<string,byte[]>{public long Used;}
+    private readonly Dictionary<string,Definitions> definitions=[];
     private readonly List<Subscription> subscribers=[];
     public Subscription Subscribe(string[] units)
     {
@@ -21,7 +23,12 @@ public sealed class LiveHub
         {
             string key=Convert.ToHexString(frame.Unit)+":"+Convert.ToHexString(frame.Session);
             if(!definitions.TryGetValue(key,out var defs))
-            {if(definitions.Count>=128)return;defs=[];definitions[key]=defs;}
+            {
+                // A long run has many sessions. The one that has been quiet longest makes room.
+                if(definitions.Count>=MostSessions)definitions.Remove(definitions.MinBy(d=>d.Value.Used).Key);
+                defs=[];definitions[key]=defs;
+            }
+            defs.Used=Stopwatch.GetTimestamp();
             if(frame.Kind!=2)
             {
                 string? id=frame.Kind==1?"hello":frame.Kind==6?"timing"+frame.Timing:null;

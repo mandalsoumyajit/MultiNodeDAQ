@@ -7,7 +7,7 @@ using MultiNodeDAQ.Simulator;
 /// <summary>Three axes at full rate without packing, through the real service, with recording and plots five times a second.</summary>
 static class LoadTest
 {
-    private static string Host()
+    internal static string Host()
     {
         // Next to a copied test program, or from the build folder
         string near=Path.Combine(AppContext.BaseDirectory,"host","MultiNodeDAQ.Host.exe");return File.Exists(near)?near:Path.GetFullPath("src/MultiNodeDAQ.Host/bin/Release/net10.0/MultiNodeDAQ.Host.exe");

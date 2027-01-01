@@ -23,7 +23,7 @@ static class StreamTests
         var shared=new Dictionary<(string,uint,int),WidebandSignal>();
         WidebandSignal Signal(string kind,uint rate,int axes)=>shared.TryGetValue((kind,rate,axes),out var s)?s:shared[(kind,rate,axes)]=new(kind,rate,axes);
         var cases=new List<(string Name,WidebandRequest Request,WidebandSignal Signal)>();
-        foreach(var mode in Enum.GetValues<WidebandMode>())cases.Add((mode.ToString(),new(mode),Signal("tones",250_000,3)));
+        foreach(var mode in Enum.GetValues<WidebandMode>().Where(m=>m!=WidebandMode.Standby))cases.Add((mode.ToString(),new(mode),Signal("tones",250_000,3)));
         cases.Add(("Plain",new(WidebandMode.Samples,Packed:false),Signal("tones",250_000,3)));cases.Add(("Half",new(WidebandMode.Samples,WidebandRate.Half),Signal("tones",250_000,3)));
         cases.Add(("Full",new(WidebandMode.DetectorAndSamples,WidebandRate.Full),Signal("loud",250_000,3)));cases.Add(("OneAxis",new(WidebandMode.DetectorAndSamples),Signal("tones",390_625,1)));
         cases.Add(("OneAxisBands",new(WidebandMode.DetectorAndBands),Signal("quiet",390_625,1)));
@@ -72,7 +72,7 @@ static class StreamTests
     /// <summary>Real time: outages, a node that is away, changes of mode, wrong token.</summary>
     public static async Task Live()
     {
-        await Task.WhenAll(Steady(),Stall(),Dead(),Away(),Modes(),OnAlarm(),Refused(),ChangedWhileAway());
+        await Task.WhenAll(Steady(),Stall(),Dead(),Away(),Modes(),OnAlarm(),Refused(),ChangedWhileAway(),StartStop(),Quiet(),OldFirmware());
     }
     private static async Task Steady()
     {
@@ -134,6 +134,39 @@ static class StreamTests
         node.Attach(i=>{if(i.Value is WidebandBlock)Interlocked.Increment(ref blocks);},"test");node.Start();await Task.Delay(1500);T.Check(blocks==0,"quiet: no blocks");
         await Until(()=>blocks>50,4,"blocks during an alarm");await Task.Delay(4500);int then=blocks;await Task.Delay(500);T.Check(blocks==then,"blocks end after the alarm");
         T.Check(Json(node.Snapshot()).GetProperty("gaps").GetInt64()==0,"pauses between alarms are no loss");
+    }
+    private static async Task StartStop()
+    {
+        // Standby, start, stop and start again. In standby only the status arrives, and a pause is no loss.
+        await using var sim=new WidebandSimulator(new(StatusSeconds:1));sim.Start();await using var node=Connect(sim.Port,new(WidebandMode.Standby));var status=new List<WidebandStatus>();int blocks=0,other=0;
+        node.Attach(i=>{lock(status){if(i.Value is WidebandStatus w)status.Add(w);else if(i.Value is WidebandBlock)blocks++;else if(i.Value is not WidebandNote)other++;}},"test");node.Start();
+        await Until(()=>{lock(status)return status.Count>=3;},5,"status in standby");var s=Json(node.Snapshot());var p=s.GetProperty("power");
+        lock(status)T.Check(blocks==0 && other==0 && status.All(w=>w.Activity==WidebandActivity.Standby && w.Asleep && w.Supply!.Length==3),"nothing but the status in standby");
+        T.Check(s.GetProperty("status").GetString()=="standby" && s.GetProperty("connected").GetBoolean() && p.GetProperty("supply")[0].GetProperty("volts").GetDouble() is >5 and <5.2 && Math.Abs(p.GetProperty("celsius").GetDouble()-23.5)<.3,"standby is shown: "+s);
+        for(int k=0;k<3;k++)
+        {
+            lock(status){blocks=0;status.Clear();}node.Change(new());await Until(()=>{lock(status)return blocks>50 && status.Any(w=>w.Activity==WidebandActivity.Full && !w.Asleep);},4,"samples and status after start");
+            long seen=Json(node.Snapshot()).GetProperty("reports").GetInt64();await Until(()=>Json(node.Snapshot()).GetProperty("reports").GetInt64()>=seen+2,4,"reports after start");
+            node.Change(new(WidebandMode.Standby));await Until(()=>{lock(status)return status.Count>0 && status[^1].Activity==WidebandActivity.Standby;},4,"standby after stop");
+            int then;lock(status)then=blocks;await Task.Delay(300);lock(status)T.Check(blocks==then,"no samples after stop");
+        }
+        node.Change(new(WidebandMode.DetectorLines));await Until(()=>{lock(status)return status[^1].Activity==WidebandActivity.DetectorOnly;},4,"detector only");s=Json(node.Snapshot());
+        T.Check(s.GetProperty("gaps").GetInt64()==0 && s.GetProperty("damaged_records").GetInt64()==0 && s.GetProperty("repeated_reports").GetInt64()==0 && s.GetProperty("missing_reports").GetInt64()==0 && s.GetProperty("lost_connections").GetInt64()==0 && s.GetProperty("connections").GetInt64()==8,"start and stop cost nothing: "+s);
+    }
+    private static async Task Quiet()
+    {
+        // The status comes every 6 s here. The usual limit of 4 s without data must not end the connection.
+        await using var sim=new WidebandSimulator(new(StatusSeconds:6,Sensors:false));sim.Start();await using var node=Connect(sim.Port,new(WidebandMode.Standby));node.Start();await Task.Delay(9000);var s=Json(node.Snapshot());
+        T.Check(s.GetProperty("connections").GetInt64()==1 && s.GetProperty("connected").GetBoolean() && s.GetProperty("records").GetInt64()==2,"silence in standby is normal: "+s);
+        T.Check(s.GetProperty("power").GetProperty("supply").ValueKind==JsonValueKind.Null && s.GetProperty("power").GetProperty("celsius").ValueKind==JsonValueKind.Null,"no sensors, no values");
+    }
+    private static async Task OldFirmware()
+    {
+        // It answers a request for standby with a stream. The receiver must not ask again and again.
+        await using var sim=new WidebandSimulator(new(Standby:false));sim.Start();await using var node=Connect(sim.Port,new(WidebandMode.Standby));node.Start();
+        await Until(()=>Json(node.Snapshot()).GetProperty("problem").GetString()!.Contains("no standby"),4,"old firmware is explained");await Task.Delay(1500);
+        T.Check(Json(sim.Snapshot()).GetProperty("links").GetInt32()==1 && !Json(node.Snapshot()).GetProperty("connected").GetBoolean(),"old firmware is asked once");
+        node.Change(new());await Until(()=>Json(node.Snapshot()).GetProperty("received_samples").GetInt64()>50_000,4,"old firmware starts as before");T.Check(Json(node.Snapshot()).GetProperty("power").ValueKind==JsonValueKind.Null,"and is not asked for a status");
     }
     private static async Task Refused()
     {

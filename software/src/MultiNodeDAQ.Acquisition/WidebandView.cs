@@ -36,7 +36,7 @@ public sealed class WidebandView
             {
                 if(n.Details.TryGetProperty("hello",out var h) && h.ValueKind==System.Text.Json.JsonValueKind.Object)Begin(h.GetProperty("rate").GetDouble(),h.GetProperty("axes").GetInt32());
                 if(n.Details.TryGetProperty("request",out var q) && Enum.TryParse<WidebandMode>(q.GetProperty("mode").GetString(),out var m))mode=m;
-                if(n.Event=="settings")Clear();return;
+                if(n.Event=="settings"){Clear();origin=double.NaN;}return;
             }
             if(value is WidebandState s)
             {state=s;if(double.IsNaN(time))return;queues.Enqueue((time,s.Queued,s.Half));while(queues.Peek().Time<time-HistorySeconds)queues.Dequeue();return;}
@@ -54,7 +54,8 @@ public sealed class WidebandView
                 }
                 scores.Enqueue((time,r.Score,r.Alarm));while(scores.Peek().Time<time-HistorySeconds)scores.Dequeue();return;
             }
-            var b=(WidebandBlock)value;if(rate<=0 || mode is {} now && !new WidebandRequest(now).HasBlocks)return; // the node may still send some from before the change
+            if(value is not WidebandBlock b)return;
+            if(rate<=0 || mode is {} now && !new WidebandRequest(now).HasBlocks)return; // the node may still send some from before the change
             var list=kept[b.Source];
             if(b.End+(ulong)(10*rate)<newest || kept.Any(k=>k.Count>0 && (k[^1].Block.Band!=0)!=(b.Band!=0))){foreach(var k in kept)k.Clear();newest=0;} // new count or other content
             if(list.Count>0 && b.First<list[^1].Block.End)list.Clear();

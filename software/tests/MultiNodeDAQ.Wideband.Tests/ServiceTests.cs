@@ -44,6 +44,10 @@ static class ServiceTests
         }
         await Do("wideband_connect",new{name="samples",host="127.0.0.1",port=one.Port,token_file=file,mode="DetectorBrief"});await Task.Delay(1500);
         var s=(await Do("wideband_status",new{})).GetProperty("nodes")[0].GetProperty("node");T.Check(s.GetProperty("request").GetProperty("mode").GetString()=="DetectorBrief" && s.GetProperty("connected").GetBoolean(),"mode changed without a new node");
+        await Do("wideband_connect",new{name="samples",host="127.0.0.1",port=one.Port,mode="Standby"});await Task.Delay(700);s=(await Do("wideband_status",new{})).GetProperty("nodes")[0].GetProperty("node"); // without the token file
+        T.Check(s.GetProperty("status").GetString()=="standby" && s.GetProperty("power").GetProperty("asleep").GetBoolean(),"standby through the service");
+        await Refused("wideband_connect",new{name="samples",host="localhost",port=one.Port,mode="Standby"},"token file missing");await Refused("wideband_connect",new{name="unknown",host="127.0.0.1",port=one.Port},"token file missing");
+        await Do("wideband_connect",new{name="samples",host="127.0.0.1",port=one.Port,mode="DetectorAndSamples"});await Task.Delay(700);
         await Do("wideband_disconnect",new{name="bands"});T.Check((await Do("wideband_stop_recording",new{})).GetProperty("state").GetString()=="complete","recording ends");
         await Do("wideband_connect",new{name="bands",host="127.0.0.1",port=two.Port,token_file=file,mode="Bands"});await Do("wideband_start_recording",new{directory=Path.Combine(dir,"second")}); // a new node and a new recording after a finished one
         await Do("wideband_disconnect",new{name="samples"});await Do("wideband_connect",new{name="samples",host="127.0.0.1",port=one.Port,token_file=file});await Task.Delay(1200);await Do("wideband_stop_recording",new{});

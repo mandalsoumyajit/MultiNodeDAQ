@@ -6,7 +6,7 @@ namespace MultiNodeDAQ.Recording;
 /// <summary>What one node left in a recording. Position counts seconds of stream time from the start and goes on after a restart of the node.</summary>
 public sealed class WidebandTrack
 {
-    internal sealed record Entry(string Path,long Offset,double Position,bool ByReports);
+    internal sealed record Entry(string Path,long Offset,double Position,bool ByReports,int Run,double Node); // Node: time of the FPGA clock at this position
     /// <summary>Reports that arrived more than 0.5 s ahead of the samples, as after an outage, with their own times.</summary>
     public List<(double Position,WidebandReport Report)> Ahead {get;}=[];
     internal readonly List<Entry> Index=[];
@@ -24,6 +24,25 @@ public sealed class WidebandTrack
     public List<(double Time,double Score,bool Alarm)> Scores {get;}=[];
     public List<(double Time,int Queued,bool Half)> Queue {get;}=[];
     public DateTimeOffset? Started {get;internal set;}
+    internal WidebandTime Time {get;}=new(true);
+    internal readonly List<(double Pc,DateTimeOffset Utc)> Clock=[];
+    private DateTimeOffset? Utc(int run,double node)
+    {
+        if(Time.Pc(run,node) is not {} pc || Clock.Count==0)return null;
+        int i=Clock.FindIndex(c=>c.Pc>=pc);var near=Clock[i<0?^1:i];return near.Utc.AddSeconds(pc-near.Pc); // the nearest one, because Windows may have set its clock meanwhile
+    }
+    internal readonly List<(int Run,double Node)> ReportTimes=[];
+    /// <summary>Time of the first sample of a report, counted like Scores.</summary>
+    public DateTimeOffset? TimeOfReport(int i)=>Utc(ReportTimes[i].Run,ReportTimes[i].Node);
+    /// <summary>Time of a position by the clock of the PC, good to about 10 ms. Null for recordings from before 2027, which hold no clock.</summary>
+    public DateTimeOffset? At(double position)=>(Index.FindLast(e=>e.Run>=0 && e.Position<=position)??Index.Find(e=>e.Run>=0)) is {} e?Utc(e.Run,e.Node+position-e.Position):null;
+    /// <summary>Position of a time, for example that of another node. The nearest one if this node sent nothing then.</summary>
+    public double? PositionOf(DateTimeOffset utc)
+    {
+        int low=Index.FindIndex(e=>e.Run>=0),high=Index.Count;if(low<0 || At(Index[low].Position) is not {} start)return null;if(utc<=start)return Index[low].Position;
+        while(high-low>1){int middle=(low+high)/2;if(At(Index[middle].Position)<=utc)low=middle;else high=middle;}
+        return Math.Min(high<Index.Count?Index[high].Position:Seconds,Index[low].Position+(utc-At(Index[low].Position)!.Value).TotalSeconds);
+    }
     public override string ToString()=>Node;
 }
 /// <summary>Turns sample numbers into the position in a recording.</summary>
@@ -31,13 +50,14 @@ public sealed class WidebandClock
 {
     private double start;
     private ulong? first,last;
+    private bool restarted;
     public double Rate {get;set;}
     public double Position {get;private set;}
-    /// <summary>Takes the mode from a note that holds one.</summary>
+    /// <summary>Takes the mode from a note that holds one. After standby the node counts from 0 again, however short the run before was. The pause does not count.</summary>
     public void Follow(WidebandNote n)
     {
         var d=n.Details;if(d.TryGetProperty("context",out var c) && c.ValueKind==JsonValueKind.Object)d=c;
-        if(d.TryGetProperty("request",out var q) && q.ValueKind==JsonValueKind.Object && q.TryGetProperty("mode",out var m) && Enum.TryParse<WidebandMode>(m.GetString(),out var mode))ByReports=mode is WidebandMode.DetectorLines or WidebandMode.DetectorBrief or WidebandMode.DetectorBandsOnAlarm;
+        if(d.TryGetProperty("request",out var q) && q.ValueKind==JsonValueKind.Object && q.TryGetProperty("mode",out var m) && Enum.TryParse<WidebandMode>(m.GetString(),out var mode)){restarted|=mode==WidebandMode.Standby;ByReports=mode is WidebandMode.DetectorLines or WidebandMode.DetectorBrief or WidebandMode.DetectorBandsOnAlarm;}
     }
     public double At(ulong index)=>first is {} f && Rate>0?start+((double)index-f)/Rate:Position;
     /// <summary>Whether reports move the position. They do not in a stream of samples or bands: after an outage they arrive before the samples of the same time.</summary>
@@ -45,7 +65,7 @@ public sealed class WidebandClock
     public void Follow(ulong index,bool report=false)
     {
         if(Rate<=0)return;
-        if(first is null || index+(ulong)(10*Rate)<last){start=Position;first=last=index;} // the node counts from the beginning again
+        if(first is null || restarted || index+(ulong)(10*Rate)<last){start=Position;first=last=index;restarted=false;} // the node counts from the beginning again
         if(report && !ByReports)return;
         last=index;Position=Math.Max(Position,At(index));
     }
@@ -73,7 +93,7 @@ public sealed class WidebandArchive
             if(head[0]=='D'){file.ReadExactly(head.AsSpan(10));have=head.Length;}
             length=note?WidebandNote.Length(head):WidebandWire.RecordLength(head.AsSpan(0,have));
             byte[] b=new byte[length];head.AsSpan(0,have).CopyTo(b);file.ReadExactly(b.AsSpan(have));raw?.Invoke(b);
-            yield return(at,note?WidebandNote.Parse(b):head[0] switch{(byte)'S'=>WidebandWire.ParseBlock(b),(byte)'G'=>WidebandWire.ParseState(b),_=>(object)WidebandWire.ParseReport(b)});
+            yield return(at,note?WidebandNote.Parse(b):WidebandWire.Parse(b));
         }
     }
     public static WidebandArchive Open(string directory,Action<string>? progress=null,CancellationToken token=default)
@@ -92,7 +112,7 @@ public sealed class WidebandArchive
         // Files of one node follow each other. Different nodes are independent.
         foreach(var group in paths.GroupBy(p=>Path.GetFileName(p)[..^12]))
         {
-            WidebandTrack? track=null;var ledger=new WidebandLedger();var clock=new WidebandClock();int number=0;string? recording=null;bool alarm=false;
+            WidebandTrack? track=null;var ledger=new WidebandLedger();var clock=new WidebandClock();int number=0;string? recording=null;bool alarm=false;(double Position,double Node)? mark=null;int shown=-1;
             foreach(string path in group)
             {
                 token.ThrowIfCancellationRequested();string file=Path.GetFileName(path);progress?.Invoke(file);
@@ -113,24 +133,27 @@ public sealed class WidebandArchive
                                 result.Tracks.Add(track=new(){Node=same==0?name:$"{name} ({same+1})"}); // removed and connected again
                             }
                         }
+                        var time=track!.Time;time.Follow(value);
                         switch(value)
                         {
                             case WidebandNote n:
                                 clock.Follow(n);
+                                if(n.Event=="time" && n.Details.TryGetProperty("clock",out var k) && k.ValueKind==JsonValueKind.Object){double pc=k.GetProperty("pc").GetDouble();time.Add(k.GetProperty("node").GetDouble(),pc);track.Clock.Add((pc,k.GetProperty("utc").GetDateTimeOffset()));}
                                 if(n.Details.TryGetProperty("hello",out var h) && h.ValueKind==JsonValueKind.Object){track!.Rate=Metadata.Number(h,"rate");track.Axes=(int)Metadata.Number(h,"axes");clock.Rate=track.Rate;}
                                 if(n.Event=="settings")ledger=new();if(n.Event=="recording_started" && track!.Events.Count==0){using var j=JsonDocument.Parse(n.Raw.AsMemory(8,n.Raw.Length-12));if(j.RootElement.TryGetProperty("utc",out var utc))track.Started=utc.GetDateTimeOffset();}
                                 if(n.Event=="segment_end"){ended=true;Wire.Check(n.Details.GetProperty("records").GetInt64()==count-1,"number of records");}
                                 else if(n.Event is not ("time" or "segment") && track!.Events.Count<10_000)track.Events.Add((clock.Position,n.Event+(n.Event is "gap" or "disconnected"?" "+n.Details.GetRawText():"")));
                                 break;
                             case WidebandBlock b:
-                                clock.Follow(b.First);track!.Blocks++;track.Received[b.Source]+=(ulong)(b.Samples*b.Step);_=WidebandCodec.Samples(b);
+                                clock.Follow(b.First);mark=(clock.At(b.First),WidebandTime.First(b.Tick));track!.Blocks++;track.Received[b.Source]+=(ulong)(b.Samples*b.Step);_=WidebandCodec.Samples(b);
                                 if(ledger.Add(b) is {} g){track.Missing[b.Source]+=(ulong)(g.Samples??0);if(track.Gaps.Count<100_000)track.Gaps.Add(g);}
                                 track.Seconds=Math.Max(track.Seconds,clock.At(b.End));break;
                             case WidebandState s:track!.Queue.Add((clock.Position,s.Queued,s.Half));break;
                             case WidebandReport r:
-                                clock.Follow(r.First,true);if(clock.At(r.First)>clock.Position+.5 && track!.Ahead.Count<10_000)track.Ahead.Add((clock.At(r.First),r));track!.Reports++;track.Scores.Add((clock.At(r.First),r.Score,r.Alarm));if(r.Alarm && !alarm){track.Alarms++;track.Events.Add((clock.At(r.First),"alarm"));}alarm=r.Alarm;track.Seconds=Math.Max(track.Seconds,clock.Position);break;
+                                clock.Follow(r.First,true);if(clock.ByReports)mark=(clock.At(r.First),WidebandTime.First(r.Tick));if(clock.At(r.First)>clock.Position+.5 && track!.Ahead.Count<10_000)track.Ahead.Add((clock.At(r.First),r));track!.Reports++;track.ReportTimes.Add((time.Run,WidebandTime.First(r.Tick)));track.Scores.Add((clock.At(r.First),r.Score,r.Alarm));if(r.Alarm && !alarm){track.Alarms++;track.Events.Add((clock.At(r.First),"alarm"));}alarm=r.Alarm;track.Seconds=Math.Max(track.Seconds,clock.Position);break;
                         }
-                        if(clock.Position-marked>=.25 || double.IsInfinity(marked)){track!.Index.Add(new(path,offset,clock.Position,clock.ByReports));marked=clock.Position;}
+                        int run=mark is null?-1:time.Run;
+                        if(clock.Position-marked>=.25 || double.IsInfinity(marked) || run!=shown){shown=run;track!.Index.Add(new(path,offset,clock.Position,clock.ByReports,run,mark is {} p?p.Node+clock.Position-p.Position:0));marked=clock.Position;}
                     }
                     if(!ended)result.Problems.Add(file+": no end mark");
                 }

@@ -12,11 +12,11 @@ using MultiNodeDAQ.Recording;
 namespace MultiNodeDAQ.Desktop;
 
 /// <summary>Saved settings of a node. TokenFile is a copy in the user's local application data.</summary>
-public sealed record WidebandProfile(string Name,string Host,int Port,string TokenFile,string Mode="DetectorAndSamples",string Rate="Automatic",bool Packed=true,int CentreHz=0,int MainsHz=60);
+public sealed record WidebandProfile(string Name,string Host,int Port,string TokenFile,string Mode="DetectorAndSamples",string Rate="Automatic",bool Packed=true,int CentreHz=0,int MainsHz=60,double? X=null,double? Y=null,double CorrectionDb=0);
 
 public partial class WidebandTab : UserControl
 {
-    private static readonly (WidebandMode Mode,string Text)[] Modes=[(WidebandMode.DetectorAndSamples,"Detector and all samples"),(WidebandMode.Samples,"All samples"),(WidebandMode.DetectorAndBands,"Detector and bands"),(WidebandMode.Bands,"Bands"),
+    internal static readonly (WidebandMode Mode,string Text)[] Modes=[(WidebandMode.DetectorAndSamples,"Detector and all samples"),(WidebandMode.Samples,"All samples"),(WidebandMode.DetectorAndBands,"Detector and bands"),(WidebandMode.Bands,"Bands"),
         (WidebandMode.DetectorBandsOnAlarm,"Detector, bands on alarm"),(WidebandMode.DetectorLines,"Detector only, all reports"),(WidebandMode.DetectorBrief,"Detector only, short reports")];
     private Func<ApiClient> api=()=>throw new InvalidOperationException("Not ready");
     private Action<string> log=_=>{};
@@ -31,25 +31,59 @@ public partial class WidebandTab : UserControl
     public WidebandTab()
     {
         loading=true;InitializeComponent();foreach(var m in Modes)Mode.Items.Add(new ComboBoxItem{Content=m.Text,Tag=m.Mode});Mode.SelectedIndex=0;Rate.SelectedIndex=0;loading=false;
+        Overview.Request=(names,mode)=>Run(()=>AskMany(names,mode));Overview.Leave=names=>Run(async()=>{await api().Call("wideband_disconnect_many",new{names},timeoutSeconds:30);log(Count(names.Length,"node")+" disconnected");await Poll();});Overview.Forget=names=>Run(()=>{if(MessageBox.Show(Window.GetWindow(this)!,$"Remove {Count(names.Length,"node")} and the stored access tokens from this computer? Recordings are not changed.","Wideband nodes",MessageBoxButton.OKCancel,MessageBoxImage.Question)==MessageBoxResult.OK)RemoveNodes(names);return Task.CompletedTask;});
+        Overview.Shared=(on,limit)=>Run(async()=>{budget=new(on,limit);Directory.CreateDirectory(folder);File.WriteAllText(BudgetFile,JsonSerializer.Serialize(budget));await Share();log(on?$"Bands of the strongest nodes in an alarm, up to {limit.ToString(CultureInfo.InvariantCulture)} Mbit/s for each Wi-Fi channel":"No bands added in an alarm");await Poll();});
+        Overview.Opened=name=>{Nodes.SelectedItem=name;ShowOverview(false);_=Poll();};
     }
     /// <param name="startPython">Starts the SCF worker for a unit, a label and a whole sample rate.</param>
     public void Attach(Func<ApiClient> client,Action<string> events,string settingsFolder,Func<string,string,uint,Task> startPython)
     {
         api=client;log=events;folder=settingsFolder;python=startPython;
         try{if(File.Exists(ProfileFile))profiles=JsonSerializer.Deserialize<List<WidebandProfile>>(File.ReadAllBytes(ProfileFile))??[];}catch(Exception e) when(e is JsonException or IOException){log("Wideband nodes could not be loaded: "+e.Message);}
-        ShowProfiles(profiles.FirstOrDefault()?.Name);
+        try{if(File.Exists(BudgetFile))budget=JsonSerializer.Deserialize<WidebandBudget>(File.ReadAllBytes(BudgetFile))??new();budget.Check();}catch(Exception e) when(e is JsonException or IOException or ContractException){budget=new();log("The limit of the Wi-Fi channels could not be loaded: "+e.Message);}
+        ShowProfiles(profiles.FirstOrDefault()?.Name);ShowOverview(profiles.Count>1);
     }
+    private WidebandBudget budget=new();
+    private string BudgetFile=>Path.Combine(folder,"wideband-budget.json");
+    private Task Share()=>api().Call("wideband_budget",new{automatic=budget.Automatic,mbit_per_second=budget.Mbit,most=budget.Most});
     private string ProfileFile=>Path.Combine(folder,"wideband.json");
-    private void Save(){Directory.CreateDirectory(folder);File.WriteAllText(ProfileFile,JsonSerializer.Serialize(profiles,new JsonSerializerOptions{WriteIndented=true}));}
+    /// <summary>Nodes that another program has connected are not saved, because their token is not known here.</summary>
+    private void Save(){Directory.CreateDirectory(folder);File.WriteAllText(ProfileFile,JsonSerializer.Serialize(profiles.Where(p=>p.TokenFile!=""),new JsonSerializerOptions{WriteIndented=true}));}
     private void ShowProfiles(string? name){loading=true;Nodes.ItemsSource=profiles.Select(p=>p.Name).ToArray();loading=false;Nodes.SelectedItem=name;}
     private WidebandProfile? Current=>profiles.FirstOrDefault(p=>p.Name==Nodes.SelectedItem as string);
     /// <summary>Adds or replaces a node. The access token is copied into the settings folder.</summary>
-    public void SaveNode(string name,string host,int port,string tokenFile,int mains,string? replaces=null)
+    public void SaveNode(string name,string host,int port,string tokenFile,int mains,string? replaces=null,WidebandPlace? place=null)
     {
-        Wire.Check(name.Length is >=1 and <=64 && host.Length>0 && port is >0 and <65536 && mains is 50 or 60,"enter a name, an address, a port, and 50 or 60 Hz");byte[] token=WidebandHub.ReadToken(tokenFile);
+        place?.Check();        Wire.Check(name.Length is >=1 and <=64 && host.Length>0 && port is >0 and <65536 && mains is 50 or 60,"enter a name, an address, a port, and 50 or 60 Hz");byte[] token=WidebandHub.ReadToken(tokenFile);
         var old=profiles.FirstOrDefault(p=>p.Name==(replaces??name));string copy=Path.Combine(folder,"tokens",string.Concat(name.Select(c=>char.IsAsciiLetterOrDigit(c)?c:'_'))+"-"+WidebandBands.UnitOf(name)[..6]+".txt");
         Directory.CreateDirectory(Path.GetDirectoryName(copy)!);File.WriteAllBytes(copy,token);
-        var p=(old??new(name,host,port,copy)) with{Name=name,Host=host,Port=port,TokenFile=copy,MainsHz=mains};int i=old is null?-1:profiles.IndexOf(old);if(i<0)profiles.Add(p);else profiles[i]=p;Save();ShowProfiles(name);
+        var p=(old??new(name,host,port,copy)) with{Name=name,Host=host,Port=port,TokenFile=copy,MainsHz=mains,X=place?.X,Y=place?.Y,CorrectionDb=place?.CorrectionDb??0};int i=old is null?-1:profiles.IndexOf(old);if(i<0)profiles.Add(p);else profiles[i]=p;Save();ShowProfiles(name);
+    }
+    private static double? Number(JsonElement o,string key)=>o.GetProperty(key) is {ValueKind:JsonValueKind.Number} v?v.GetDouble():null;
+    // ------------------------------------------------------------ all nodes
+    /// <summary>The list of all nodes is shown instead of the plots of one.</summary>
+    public bool OverviewShown=>Overview.Visibility==Visibility.Visible;
+    public void ShowOverview(bool all)
+    {
+        Overview.Visibility=all?Visibility.Visible:Visibility.Collapsed;OverviewButton.Content=all?"One node":"All nodes";
+        foreach(var x in new FrameworkElement[]{Nodes,ConnectButton,Mode,Rate,Packed,CentreLabel,Centre,StartButton,StopButton,ViewBar,Plots})x.Visibility=all?Visibility.Collapsed:Visibility.Visible;
+    }
+    private async void SwitchOverview(object sender,RoutedEventArgs e){ShowOverview(!OverviewShown);await Poll();}
+    /// <summary>Forgets saved nodes. Only the app's own copies of the access tokens are deleted.</summary>
+    public void RemoveNodes(string[] names)
+    {
+        string own=Path.Combine(Path.GetFullPath(folder),"tokens")+Path.DirectorySeparatorChar;
+        foreach(var p in profiles.Where(p=>names.Contains(p.Name)).ToArray()){profiles.Remove(p);if(p.TokenFile!=""&&Path.GetFullPath(p.TokenFile).StartsWith(own,StringComparison.OrdinalIgnoreCase)&&profiles.All(q=>q.TokenFile!=p.TokenFile))File.Delete(p.TokenFile);}
+        Save();ShowProfiles(profiles.Any(p=>p.Name==Nodes.SelectedItem as string)?Nodes.SelectedItem as string:profiles.FirstOrDefault()?.Name);log(Count(names.Length,"node")+" removed from the list");
+    }
+    private async Task AskMany(string[] names,string mode)
+    {
+        if(names.Length==0)return;bool stop=mode==nameof(WidebandMode.Standby);
+        if(!stop){foreach(string n in names){int i=profiles.FindIndex(p=>p.Name==n);if(i>=0)profiles[i]=profiles[i] with{Mode=mode};}Save();if(Current is {} c)Mode.SelectedIndex=Math.Max(0,Array.FindIndex(Modes,m=>m.Mode.ToString()==c.Mode));}
+        var nodes=names.Select(n=>profiles.First(p=>p.Name==n)).Select(p=>new{name=p.Name,host=p.Host,port=p.Port,token_file=p.TokenFile,mode,rate=p.Rate,packed=p.Packed,centre_hz=p.CentreHz,mains_hz=p.MainsHz,x_m=p.X,y_m=p.Y,correction_db=p.CorrectionDb}).ToArray();
+        var reply=await api().Call("wideband_connect_many",new{nodes},timeoutSeconds:30);var bad=reply.GetProperty("problems").EnumerateArray().Select(x=>x.GetProperty("name")+": "+x.GetProperty("error")).ToArray();
+        log($"{Count(names.Length-bad.Length,"node")}: {(stop?"standby":WidebandOverview.ModeText(mode))} requested");await Poll();
+        if(bad.Length>0)throw new InvalidOperationException($"{Count(bad.Length,"node")} could not be asked:\n"+string.Join("\n",bad.Take(8))+(bad.Length>8?$"\nand {bad.Length-8} more":""));
     }
     private async Task Run(Func<Task> action)
     {try{await action();}catch(Exception e) when(e is not OutOfMemoryException){log(e.Message);if(IsVisible)MessageBox.Show(Window.GetWindow(this)!,e.Message,"Wideband node",MessageBoxButton.OK,MessageBoxImage.Warning);}}
@@ -64,29 +98,54 @@ public partial class WidebandTab : UserControl
     private (string Mode,string Rate,bool Packed,int Centre) Chosen=>(Modes[Math.Max(0,Mode.SelectedIndex)].Mode.ToString(),((WidebandRate)Math.Max(0,Rate.SelectedIndex)).ToString(),Packed.IsChecked==true,int.TryParse(Centre.Text,out int c)?c:-1);
     private void SettingChanged(object sender,RoutedEventArgs e)
     {
-        if(loading||ConnectButton is null)return;
+        if(loading||StopButton is null)return;
         var mode=Modes[Math.Max(0,Mode.SelectedIndex)].Mode;Rate.IsEnabled=mode is WidebandMode.Samples or WidebandMode.DetectorAndSamples;Packed.IsEnabled=mode is not (WidebandMode.DetectorLines or WidebandMode.DetectorBrief);Centre.IsEnabled=mode!=WidebandMode.Samples;UpdateButtons();
     }
     private void UpdateButtons()
     {
-        bool known=Node is {} n&&n.ValueKind==JsonValueKind.Object,same=false;
-        if(known){var q=Node!.Value.GetProperty("request");var c=Chosen;same=q.GetProperty("mode").GetString()==c.Mode&&q.GetProperty("rate").GetString()==c.Rate&&q.GetProperty("packed").GetBoolean()==c.Packed&&q.GetProperty("centre_hz").GetInt32()==c.Centre;}
-        ConnectButton.Content=known?"Apply":"Connect";ConnectButton.IsEnabled=Current is not null&&(!known||!same);DisconnectButton.IsEnabled=known;
+        bool known=Node is {} n&&n.ValueKind==JsonValueKind.Object,running=known&&!InStandby(Node!.Value),same=false;
+        if(running){var q=Node!.Value.GetProperty("request");var c=Chosen;same=q.GetProperty("mode").GetString()==c.Mode&&q.GetProperty("rate").GetString()==c.Rate&&q.GetProperty("packed").GetBoolean()==c.Packed&&q.GetProperty("centre_hz").GetInt32()==c.Centre;}
+        ConnectButton.Content=known?"Disconnect":"Connect";ConnectButton.IsEnabled=Current is not null;
+        StartButton.Content=running?"Apply":"Start";StartButton.IsEnabled=known&&!same;StopButton.IsEnabled=running;
     }
+    /// <summary>What the user asked for. The node confirms it with its own status.</summary>
+    private static bool InStandby(JsonElement node)=>(node.TryGetProperty("request",out var q)?q:node).GetProperty("mode").GetString()==nameof(WidebandMode.Standby);
     private JsonElement? Node=>last is {} l&&l.TryGetProperty("node",out var n)?n:null;
     private void EditNode(object sender,RoutedEventArgs e)
     {
         var dialog=new WidebandNodeDialog(Current){Owner=Window.GetWindow(this)};if(dialog.ShowDialog()!=true)return;
-        _=Run(()=>{SaveNode(dialog.NodeName,dialog.Host,dialog.Port,dialog.TokenFile,dialog.Mains,dialog.Adds?null:Current?.Name);log("Wideband node saved: "+dialog.NodeName);return Task.CompletedTask;});
+        _=Run(async()=>
+        {
+            SaveNode(dialog.NodeName,dialog.Host,dialog.Port,dialog.TokenFile,dialog.Mains,dialog.Adds?null:Current?.Name,dialog.Place);log("Wideband node saved: "+dialog.NodeName);
+            await PlaceAsync(dialog.NodeName);
+        });
     }
-    private async void Connect(object sender,RoutedEventArgs e)=>await Run(ConnectAsync);
-    public async Task ConnectAsync()
+    /// <summary>A connected node gets its new position at once. What it sends does not change.</summary>
+    public async Task PlaceAsync(string name)
+    {
+        var p=profiles.First(x=>x.Name==name);var n=(await api().Call("wideband_overview",new{})).GetProperty("nodes").EnumerateArray().FirstOrDefault(x=>x.GetProperty("name").GetString()==name);
+        if(n.ValueKind==JsonValueKind.Undefined||n.GetProperty("host").GetString()!=p.Host||n.GetProperty("port").GetInt32()!=p.Port)return;
+        var q=(await api().Call("wideband_status",new{name})).GetProperty("nodes")[0].GetProperty("node").GetProperty("request");
+        await api().Call("wideband_connect",new{name,host=p.Host,port=p.Port,mode=q.GetProperty("mode").GetString(),rate=q.GetProperty("rate").GetString(),packed=q.GetProperty("packed").GetBoolean(),centre_hz=q.GetProperty("centre_hz").GetInt32(),mains_hz=q.GetProperty("mains_hz").GetInt32(),x_m=p.X,y_m=p.Y,correction_db=p.CorrectionDb});await Poll();
+    }
+    private async void Connect(object sender,RoutedEventArgs e)=>await Run(Node is null?ConnectAsync:DisconnectAsync);
+    private async void Start(object sender,RoutedEventArgs e)=>await Run(StartAsync);
+    private async void Stop(object sender,RoutedEventArgs e)=>await Run(StopAsync);
+    /// <summary>Connects and leaves the node in standby.</summary>
+    public Task ConnectAsync()=>Ask(Current??throw new InvalidOperationException("Add a node first."),nameof(WidebandMode.Standby),"connecting, standby");
+    public Task StopAsync()=>Ask(Current??throw new InvalidOperationException("Add a node first."),nameof(WidebandMode.Standby),"stopped, back to standby");
+    private async Task Ask(WidebandProfile p,string mode,string text)
+    {
+        await api().Call("wideband_connect",new{name=p.Name,host=p.Host,port=p.Port,token_file=p.TokenFile,mode,rate=p.Rate,packed=p.Packed,centre_hz=p.CentreHz,mains_hz=p.MainsHz,x_m=p.X,y_m=p.Y,correction_db=p.CorrectionDb});log($"{p.Name}: {text}");await Poll();
+    }
+    /// <summary>Starts the chosen mode, or changes to it.</summary>
+    public async Task StartAsync()
     {
         if(Current is not {} p)throw new InvalidOperationException("Add a node first.");var c=Chosen;if(c.Centre is not (0 or >=10 and <=195_000))throw new InvalidOperationException("The centre must be 0 (setting of the node) or a whole number from 10 to 195000 Hz.");
         profiles[profiles.IndexOf(p)]=p=p with{Mode=c.Mode,Rate=c.Rate,Packed=c.Packed,CentreHz=c.Centre};Save();
-        await api().Call("wideband_connect",new{name=p.Name,host=p.Host,port=p.Port,token_file=p.TokenFile,mode=p.Mode,rate=p.Rate,packed=p.Packed,centre_hz=p.CentreHz,mains_hz=p.MainsHz});log($"{p.Name}: {Modes[Mode.SelectedIndex].Text} requested from {p.Host}:{p.Port}");await Poll();
+        await Ask(p,p.Mode,$"{Modes[Mode.SelectedIndex].Text} requested from {p.Host}:{p.Port}");
     }
-    private async void Disconnect(object sender,RoutedEventArgs e)=>await Run(async()=>{if(Current is {} p){await api().Call("wideband_disconnect",new{name=p.Name},timeoutSeconds:15);log(p.Name+": disconnected");last=null;await Poll();}});
+    private async Task DisconnectAsync(){if(Current is {} p){await api().Call("wideband_disconnect",new{name=p.Name},timeoutSeconds:15);log(p.Name+": disconnected");last=null;await Poll();}}
     private async void Record(object sender,RoutedEventArgs e)=>await Run(async()=>
     {
         if(recording){var r=await api().Call("wideband_stop_recording",new{},timeoutSeconds:30);log("Wideband recording "+r.GetProperty("state")+": "+r.GetProperty("directory"));}
@@ -117,13 +176,22 @@ public partial class WidebandTab : UserControl
         try
         {
             if(archive is not null&&shown){if(playing){position+=Stopwatch.GetElapsedTime(tick).TotalSeconds;tick=Stopwatch.GetTimestamp();if(position>=Track!.Seconds){playing=false;PlayButton.Content="Play";}await DrawReplay();}}
-            var status=await api().Call("wideband_status",new{});var r=status.GetProperty("recording");recording=r.ValueKind==JsonValueKind.Object&&r.GetProperty("state").GetString() is "recording" or "draining";RecordButton.Content=recording?"Stop recording":"Start recording…";
+            var status=await api().Call("wideband_overview",new{});var r=status.GetProperty("recording");recording=r.ValueKind==JsonValueKind.Object&&r.GetProperty("state").GetString() is "recording" or "draining";RecordButton.Content=recording?"Stop recording":"Start recording…";
+            if(budget.Automatic&&!status.GetProperty("budget").GetProperty("set").GetBoolean())await Share(); // a service that has just started
             ShowAlarm(status);if(archive is not null||!shown)return;
-            foreach(var x in status.GetProperty("nodes").EnumerateArray())if(x.GetProperty("node").GetProperty("name").GetString() is {} name&&profiles.All(p=>p.Name!=name)){profiles.Add(new(name,x.GetProperty("node").GetProperty("host").GetString()!,x.GetProperty("node").GetProperty("port").GetInt32(),""));ShowProfiles(Nodes.SelectedItem as string??name);} // connected by another program
-            var mine=status.GetProperty("nodes").EnumerateArray().FirstOrDefault(x=>x.GetProperty("node").GetProperty("name").GetString()==Current?.Name);
+            var names=profiles.Select(p=>p.Name).ToHashSet();var others=status.GetProperty("nodes").EnumerateArray().Where(x=>!names.Contains(x.GetProperty("name").GetString()!)).Select(x=>new WidebandProfile(x.GetProperty("name").GetString()!,x.GetProperty("host").GetString()!,x.GetProperty("port").GetInt32(),"",X:Number(x,"x_m"),Y:Number(x,"y_m"),CorrectionDb:Number(x,"correction_db")??0)).ToArray();
+            if(others.Length>0){if(profiles.Count==0&&others.Length>1)ShowOverview(true);profiles.AddRange(others);ShowProfiles(Nodes.SelectedItem as string??others[0].Name);} // connected by another program
+            if(OverviewShown)
+            {
+                var sources=await api().Call("wideband_sources",new{});if(!OverviewShown||archive is not null)return;
+                Overview.Update(profiles.Select(p=>p.Name),status.GetProperty("nodes"));Overview.ShowSources(sources,status.GetProperty("nodes"));Overview.ShowBudget(status.GetProperty("budget"));var (text,attention)=Overview.Summary();Link.Text=profiles.Count==0?"Add a node with \"Node…\" to begin.":text;Link.Foreground=attention?Brushes.DarkGoldenrod:Brushes.DarkSlateGray;
+                Details.Text=RecordText(r);Details.Foreground=Failed(r)?Brushes.Firebrick:WidebandPlot.Frozen("#5D6B7E");return;
+            }
+            var mine=status.GetProperty("nodes").EnumerateArray().FirstOrDefault(x=>x.GetProperty("name").GetString()==Current?.Name);
             if(mine.ValueKind==JsonValueKind.Undefined){last=null;UpdateButtons();Link.Text=Current is null?"Add a node with \"Node…\" to begin.":"Not connected";Link.Foreground=Brushes.DarkSlateGray;Details.Text=RecordText(r);if(!paused)foreach(var p in new[]{Wave,Motor,Speed,Score,Queue})p.Data=null;return;}
-            string wanted=Current!.Name;var view=await api().Call("wideband_view",new{name=wanted,seconds=Seconds,axis=Axis.SelectedIndex,spectrum=Wanted});if(Current?.Name!=wanted||archive is not null)return; // a recording was opened meanwhile
-            last=view;UpdateButtons();LinkText(view.GetProperty("node"),r);if(!paused)Show(view);if(Spectrum.SelectedIndex==2&&!paused)await ShowScf(mine);
+            string wanted=Current!.Name;var view=await api().Call("wideband_view",new{name=wanted,seconds=Seconds,axis=Axis.SelectedIndex,spectrum=Wanted});if(Current?.Name!=wanted||archive is not null||OverviewShown)return; // a recording was opened meanwhile
+            last=view;UpdateButtons();LinkText(view.GetProperty("node"),r);if(!paused&&InStandby(view.GetProperty("node"))){foreach(var p in new[]{Motor,Speed,Score,Queue})p.Data=null;Scf.Data=null;ScfText.Text="";Wave.Data=new("a) Samples","","",-1,0,[],Lanes:true,Empty:"Standby. Press Start to measure.");return;}
+            if(!paused)Show(view);if(Spectrum.SelectedIndex==2&&!paused)await ShowScf(view);
         }
         catch(Exception e) when(e is IOException or System.Net.Sockets.SocketException or OperationCanceledException or ContractException)
         {ShowAlarm(null);if(archive is not null)return;last=null;Link.Text="Service unavailable or not up to date: "+e.Message;Link.Foreground=Brushes.Firebrick;Details.Text="";UpdateButtons();}
@@ -132,13 +200,18 @@ public partial class WidebandTab : UserControl
     /// <summary>Always the live state, also with paused plots and during a replay. An alarm of any node comes first.</summary>
     private void ShowAlarm(JsonElement? status)
     {
-        var nodes=status?.GetProperty("nodes").EnumerateArray().Select(x=>x.GetProperty("node")).Where(n=>n.GetProperty("connected").GetBoolean()).ToArray()??[];
+        var nodes=status?.GetProperty("nodes").EnumerateArray().Where(n=>n.GetProperty("connected").GetBoolean()).ToArray()??[];
         string Name(JsonElement n)=>n.GetProperty("name").GetString()!;var alarms=nodes.Where(n=>n.GetProperty("alarm").ValueKind==JsonValueKind.True).Select(Name).ToArray();
         var mine=nodes.FirstOrDefault(n=>Name(n)==Current?.Name);
-        if(alarms.Length>0)Badge(alarms.Contains(Current?.Name)&&archive is null?"ALARM":"ALARM "+string.Join(", ",alarms),"#B3261E");
+        bool all=OverviewShown&&archive is null;string many=alarms.Length>3?$"{alarms.Length} nodes":string.Join(", ",alarms);int detect=nodes.Count(n=>!InStandby(n)&&n.GetProperty("alarm").ValueKind is JsonValueKind.True or JsonValueKind.False),saved=Math.Max(profiles.Count,nodes.Length);
+        if(alarms.Length>0)Badge(!all&&alarms.Contains(Current?.Name)&&archive is null?"ALARM":"ALARM "+many,"#B3261E");
+        else if(all&&nodes.Length==0)Badge("NO DATA","#8894A5");
+        else if(all&&nodes.All(InStandby))Badge("STANDBY","#8894A5");
+        else if(all)Badge(detect==saved?"No alarm":$"{detect} of {saved} detect",detect==saved?"#2E7D4F":"#9A6700"); // green only if every node guards
         else if(mine.ValueKind==JsonValueKind.Undefined)Badge("NO DATA","#8894A5");
+        else if(InStandby(mine))Badge("STANDBY","#8894A5");
         else if(mine.GetProperty("alarm").ValueKind==JsonValueKind.False)Badge("No alarm","#2E7D4F");else Badge("No detector","#8894A5");
-        AlarmBox.ToolTip="Live state of the connected nodes";AlarmChanged?.Invoke(string.Join(", ",alarms));
+        AlarmBox.ToolTip=AlarmText.Text=="STANDBY"?"The node measures nothing and detects nothing until Start":alarms.Length>0?"Alarm: "+string.Join(", ",alarms):"Live state of the connected nodes";AlarmChanged?.Invoke(many);
     }
     private void Badge(string text,string color){AlarmText.Text=text;AlarmBox.Background=WidebandPlot.Frozen(color);}
     private static string N(double v,string f="N0")=>v.ToString(f,CultureInfo.InvariantCulture);
@@ -146,28 +219,43 @@ public partial class WidebandTab : UserControl
     public static string Cause(string cause)=>string.Join(" and ",cause.Split('+').Select(c=>c switch{"gateway"=>"dropped by the node","fpga"=>"skipped by the FPGA","adc"=>"ADC restarted","restart"=>"stream restarted","reload"=>"node restarted","backwards"=>"sample count went back",_=>c}));
     private static string RecordText(JsonElement r)=>r.ValueKind!=JsonValueKind.Object?"Not recording":r.GetProperty("state").GetString() switch
     {
-        "recording"=>$"Recording {TimeSpan.FromSeconds(r.GetProperty("seconds").GetDouble()):hh\\:mm\\:ss}, {N(r.GetProperty("nodes").EnumerateArray().Sum(n=>n.GetProperty("bytes").GetDouble())/1e6)} MB, {Free(r)}",
+        "recording"=>$"Recording {TimeSpan.FromSeconds(r.GetProperty("seconds").GetDouble()):hh\\:mm\\:ss}, {N(r.GetProperty("bytes").GetDouble()/1e6)} MB, {Free(r)}",
         "faulted"=>"RECORDING FAILED: "+string.Join("; ",r.GetProperty("errors").EnumerateArray().Select(x=>x.GetString())),"complete"=>"Last recording complete",var s=>"Recording: "+s
     };
+    private static bool Failed(JsonElement r)=>r.ValueKind==JsonValueKind.Object&&r.GetProperty("state").GetString()=="faulted";
     private static string Free(JsonElement r){try{return N(new DriveInfo(Path.GetPathRoot(r.GetProperty("directory").GetString())!).AvailableFreeSpace/1e9)+" GB free";}catch(Exception e) when(e is IOException or ArgumentException){return "free space unknown";}}
     private void LinkText(JsonElement n,JsonElement record)
     {
-        bool connected=n.GetProperty("connected").GetBoolean();double V(JsonElement o,string k)=>o.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number?v.GetDouble():0;var g=n.GetProperty("gateway");bool state=g.ValueKind==JsonValueKind.Object;
+        bool connected=n.GetProperty("connected").GetBoolean();double V(JsonElement o,string k)=>o.TryGetProperty(k,out var v)&&v.ValueKind==JsonValueKind.Number?v.GetDouble():0;var g=n.GetProperty("gateway");var power=n.GetProperty("power");bool standby=InStandby(n),state=g.ValueKind==JsonValueKind.Object;
+        bool weak=false;string Signal(double dbm){weak=dbm<WidebandOverview.WeakBelow(n.GetProperty("request").GetProperty("mode").GetString()!,n.GetProperty("bands_by_service").GetBoolean());return $"signal {N(dbm)} dBm"+(weak?", WEAK for this mode":"");}
         var parts=new List<string>();
         if(!connected)parts.Add(char.ToUpper(n.GetProperty("status").GetString()![0])+n.GetProperty("status").GetString()![1..]+(n.GetProperty("problem").GetString() is {Length:>0} why?": "+why:"")+(n.GetProperty("age_seconds").ValueKind==JsonValueKind.Number?$". Last data {N(V(n,"age_seconds"),"F0")} s ago":""));
+        else if(standby)
+        {
+            parts.Add("Standby");
+            if(power.ValueKind==JsonValueKind.Object){parts.Add(Signal(V(power,"rssi")));parts.Add(power.GetProperty("asleep").GetBoolean()?"FPGA and ADC asleep":V(power,"count")<2?"going to sleep":"FPGA not asleep");parts.Add($"status {N(V(power,"age_seconds"))} s ago");}
+        }
         else
         {
-            double rate=V(n,"mbit_per_second");parts.Add(rate<.1?N(rate*1000)+" kbit/s":N(rate,"F1")+" Mbit/s");if(state&&n.GetProperty("request").GetProperty("mode").GetString()!.EndsWith("Samples"))parts.Add(g.GetProperty("half").GetBoolean()?"HALF RATE":"full rate");
-            if(state)parts.Add($"signal {N(V(g,"rssi"))} dBm");if(state)parts.Add($"queue {N(V(g,"queued"))} of {N(V(g,"limit"))}");if(Enum.TryParse<WidebandMode>(n.GetProperty("request").GetProperty("mode").GetString(),out var mode)&&new WidebandRequest(mode).HasBlocks&&V(n,"received_samples")>0)parts.Add($"delay +{N(V(n,"delay_ms"))} ms");
+            double rate=V(n,"mbit_per_second");parts.Add(rate<.1?N(rate*1000)+" kbit/s":N(rate,"F1")+" Mbit/s");if(state&&n.GetProperty("request").GetProperty("mode").GetString()!.EndsWith("Samples"))parts.Add(g.GetProperty("half").GetBoolean()?"HALF RATE":"full rate");if(n.GetProperty("bands_by_service").GetBoolean())parts.Add("with bands because of the alarm");
+            if(state)parts.Add(Signal(V(g,"rssi")));if(state)parts.Add($"queue {N(V(g,"queued"))} of {N(V(g,"limit"))}");if(n.GetProperty("delay_ms").ValueKind==JsonValueKind.Number)parts.Add($"delay +{N(V(n,"delay_ms"))} ms");
         }
-        double gaps=V(n,"gaps");var lost=n.GetProperty("last_gap");parts.Add(gaps==0?"no gaps":$"{N(gaps)} gap{(gaps==1?"":"s")}"+(lost.ValueKind==JsonValueKind.Object?$", last: {(lost.GetProperty("ms").ValueKind==JsonValueKind.Number?N(lost.GetProperty("ms").GetDouble(),"N1")+" ms, ":"")}{Cause(lost.GetProperty("cause").GetString()!)}":""));
-        Link.Text=string.Join("  ·  ",parts);Link.Foreground=!connected?Brushes.Firebrick:gaps>0||state&&g.GetProperty("half").GetBoolean()?Brushes.DarkGoldenrod:Brushes.SeaGreen;
-        var more=new List<string>{RecordText(record)};
+        double gaps=V(n,"gaps");var lost=n.GetProperty("last_gap");if(!standby)parts.Add(gaps==0?"no gaps":$"{N(gaps)} gap{(gaps==1?"":"s")}"+(lost.ValueKind==JsonValueKind.Object?$", last: {(lost.GetProperty("ms").ValueKind==JsonValueKind.Number?N(lost.GetProperty("ms").GetDouble(),"N1")+" ms, ":"")}{Cause(lost.GetProperty("cause").GetString()!)}":""));
+        Link.Text=string.Join("  ·  ",parts);Link.Foreground=!connected?Brushes.Firebrick:standby&&!weak?Brushes.DarkSlateGray:gaps>0||weak||state&&g.GetProperty("half").GetBoolean()?Brushes.DarkGoldenrod:Brushes.SeaGreen;
+        var more=new List<string>{RecordText(record)+(standby&&recording?" (no samples in standby)":"")};if(connected&&SensorText(power) is {Length:>0} sensors)more.Add(sensors);
         if(n.GetProperty("detector").ValueKind==JsonValueKind.False)more.Add("This node has no detector");else if(n.GetProperty("spectra").ValueKind==JsonValueKind.False)more.Add("The FPGA image of this node computes no spectra, so the detector cannot run beside all samples");
-        if(V(n,"connections")>1)more.Add($"connected {N(V(n,"connections"))} times");if(V(n,"damaged_records")>0)more.Add($"{N(V(n,"damaged_records"))} damaged records");if(V(n,"missing_reports")>0)more.Add($"{N(V(n,"missing_reports"))} reports missing");
+        if(V(n,"lost_connections")>0)more.Add($"link lost {Count((int)V(n,"lost_connections"),"time")}");if(V(n,"damaged_records")>0)more.Add($"{N(V(n,"damaged_records"))} damaged records");if(V(n,"missing_reports")>0)more.Add($"{N(V(n,"missing_reports"))} reports missing");
         if(state){more.Add($"node: dropped {N(V(g,"dropped"))} blocks, {N(V(g,"memory_kb"))} kB free"+(V(g,"refused")>0?$", {(V(g,"refused")>=255?"255 or more":N(V(g,"refused")))} memory requests failed":""));}
-        Details.Text=string.Join("  ·  ",more);Details.Foreground=record.ValueKind==JsonValueKind.Object&&record.GetProperty("state").GetString()=="faulted"?Brushes.Firebrick:WidebandPlot.Frozen("#5D6B7E");
+        Details.Text=string.Join("  ·  ",more);Details.Foreground=Failed(record)?Brushes.Firebrick:WidebandPlot.Frozen("#5D6B7E");
         foreach(ComboBoxItem i in Mode.Items){var m=(WidebandMode)i.Tag;bool detects=new WidebandRequest(m).Detects;i.IsEnabled=!(detects&&n.GetProperty("detector").ValueKind==JsonValueKind.False)&&!(m==WidebandMode.DetectorAndSamples&&n.GetProperty("spectra").ValueKind==JsonValueKind.False);}
+    }
+    /// <summary>Supply and climate of boards that measure them.</summary>
+    private static string SensorText(JsonElement power)
+    {
+        if(power.ValueKind!=JsonValueKind.Object)return "";var parts=new List<string>();
+        if(power.GetProperty("supply") is {ValueKind:JsonValueKind.Array} supply)foreach(var r in supply.EnumerateArray())parts.Add($"{r.GetProperty("name").GetString() switch{"input"=>"input","fpga"=>"FPGA board",_=>"gateway"}} {N(r.GetProperty("volts").GetDouble(),"F2")} V, {N(r.GetProperty("amperes").GetDouble()*1000)} mA");
+        if(power.GetProperty("celsius").ValueKind==JsonValueKind.Number)parts.Add($"{N(power.GetProperty("celsius").GetDouble(),"F1")} °C, {N(power.GetProperty("humidity").GetDouble())}% humidity");
+        return string.Join("  ·  ",parts);
     }
     private static double[] Vector(JsonElement a)=>a.EnumerateArray().Select(x=>x.GetDouble()).ToArray();
     /// <summary>Draws a view. The same for live data and recordings.</summary>
@@ -197,12 +285,12 @@ public partial class WidebandTab : UserControl
         }
         var h=v.GetProperty("history");var report=v.GetProperty("report");double[] st=Vector(h.GetProperty("score_time")),qt=Vector(h.GetProperty("queue_time"));
         string now=report.ValueKind!=JsonValueKind.Object?"":$". Now {N(report.GetProperty("score").GetDouble(),"F0")}"+(report.GetProperty("motor_hz").GetDouble()>0?$", motor {N(report.GetProperty("motor_hz").GetDouble())} Hz":"")+$", mains {N(report.GetProperty("mains_hz").GetDouble(),"F2")} Hz, control pattern {N(report.GetProperty("control").GetDouble(),"F0")}";
-        var (sx,sy)=Broken(st,Vector(h.GetProperty("score")),3);var (qx,qy)=Broken(qt,Vector(h.GetProperty("queued")),3);int limit=h.GetProperty("limit").GetInt32();
+        var (sx,sy)=Broken(st,Vector(h.GetProperty("score")),1.6);var (qx,qy)=Broken(qt,Vector(h.GetProperty("queued")),1.6);int limit=h.GetProperty("limit").GetInt32();
         Score.Data=new((full?"c":"d")+") Detector score"+now,"Time (s)","",-WidebandView.HistorySeconds,0,[new("Score",Brushes.RoyalBlue,sx,sy)],0,50,Empty:"No reports. This mode has no detector, or none have arrived yet.");
         Queue.Data=new((full?"d":"e")+") Queue on the node","Time (s)","Blocks",-WidebandView.HistorySeconds,0,[new("Queue",WidebandPlot.Frozen("#7FA6DC"),qx,qy,Fill:true)],0,limit,Limit:(limit/4.0,$"half rate from {limit/4}"));
         static string Time(int _)=>"Time before the newest sample (ms)";
     }
-    /// <summary>Interrupts a line where nothing arrived for some seconds.</summary>
+    /// <summary>Interrupts a line where nothing arrived, as in standby. Short reports come once a second.</summary>
     private static (double[] X,double?[] Y) Broken(double[] t,double[] y,double pause)
     {
         var x=new List<double>();var v=new List<double?>();for(int i=0;i<t.Length;i++){if(i>0&&t[i]-t[i-1]>pause){x.Add(t[i-1]);v.Add(null);}x.Add(t[i]);v.Add(y[i]);}return(x.ToArray(),v.ToArray());
@@ -226,12 +314,13 @@ public partial class WidebandTab : UserControl
     {
         if(!WidebandArchive.Is(directory))throw new InvalidOperationException("This folder holds no wideband recording (.wblog files).");
         Link.Text="Checking the recording…";var a=await Task.Run(()=>WidebandArchive.Open(directory));if(a.Tracks.Count==0)throw new InvalidOperationException("Nothing can be read: "+string.Join("; ",a.Problems));
-        playing=false;PlayButton.Content="Play";ReplayBar.Visibility=LiveButton.Visibility=Visibility.Visible;archive=a;position=0;loading=true;Tracks.ItemsSource=a.Tracks;Tracks.SelectedIndex=0;loading=false;TrackChanged(this,null);log("Wideband recording opened: "+directory);await DrawReplay();
+        playing=false;PlayButton.Content="Play";ShowOverview(false);OverviewButton.Visibility=Visibility.Collapsed;ReplayBar.Visibility=LiveButton.Visibility=Visibility.Visible;archive=a;position=0;loading=true;Tracks.ItemsSource=a.Tracks;Tracks.SelectedIndex=0;loading=false;TrackChanged(this,null);log("Wideband recording opened: "+directory);await DrawReplay();
     }
-    private void BackToLive(object sender,RoutedEventArgs e){archive=null;playing=false;ReplayBar.Visibility=LiveButton.Visibility=Visibility.Collapsed;_=Poll();}
+    private void BackToLive(object sender,RoutedEventArgs e){archive=null;playing=false;ReplayBar.Visibility=LiveButton.Visibility=Visibility.Collapsed;OverviewButton.Visibility=Visibility.Visible;_=Poll();}
     private async void TrackChanged(object sender,SelectionChangedEventArgs? e)
     {
-        if(loading||archive is not {} a||Track is not {} t)return;loading=true;Seek.Maximum=Math.Max(.1,t.Seconds);Seek.Value=position=Math.Min(t.Seconds,1);loading=false;
+        if(loading||archive is not {} a||Track is not {} t)return;loading=true;Seek.Maximum=Math.Max(.1,t.Seconds);
+        double wanted=e?.RemovedItems is {Count:>0} r&&r[0] is WidebandTrack before&&before.At(position) is {} same?t.PositionOf(same)??1:1;Seek.Value=position=Math.Min(t.Seconds,wanted);loading=false; // the same moment at another node
         Link.Text=$"REPLAY  ·  {t.Node}  ·  {TimeSpan.FromSeconds(t.Seconds):hh\\:mm\\:ss}  ·  {N(t.Rate/1000.0,"0.###")} kS/s, {t.Axes} {(t.Axes==1?"axis":"axes")}  ·  {Count(t.Alarms,"alarm")}  ·  {(t.Gaps.Count==0?"no gaps":Count(t.Gaps.GroupBy(g=>g.Source).Max(g=>g.Count()),"gap")+": "+string.Join(", ",t.Gaps.Select(g=>Cause(g.Cause)).Distinct().Take(3)))}";
         Link.Foreground=a.Intact?Brushes.DarkSlateGray:Brushes.Firebrick;Details.Text=(a.Problems.Count==0?"Complete and checked":(a.Intact?"Incomplete: ":"DAMAGED: ")+string.Join("; ",a.Problems))+"  ·  "+a.DirectoryPath;if(e is not null)await Run(DrawReplay);
     }
@@ -254,7 +343,7 @@ public partial class WidebandTab : UserControl
                     view.Load(t.Scores.Where(s=>s.Time>=at-WidebandView.HistorySeconds&&s.Time<=at),t.Queue.Where(s=>s.Time>=at-WidebandView.HistorySeconds&&s.Time<=at));return JsonSerializer.SerializeToElement(new{view=view.Snapshot(seconds,axis,wanted,at)});
                 });
                 if(archive!=a)return;
-                Show(reply);loading=true;Seek.Value=at;loading=false;ReplayPosition.Text=$"{N(at,"F2")} of {N(t.Seconds,"F2")} s";
+                Show(reply);loading=true;Seek.Value=at;loading=false;ReplayPosition.Text=$"{N(at,"F2")} of {N(t.Seconds,"F2")} s"+(t.At(at) is {} moment?$"  ·  {moment.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.ff",CultureInfo.InvariantCulture)}":"");
                 if(playing||Math.Abs(position-at)<1e-9||position>=t.Seconds)return; // otherwise the slider has moved on
             }
         }
@@ -269,7 +358,7 @@ public partial class WidebandTab : UserControl
 
 public sealed class WidebandNodeDialog : Window
 {
-    private readonly TextBox name=new(),host=new(),port=new(),token=new();
+    private readonly TextBox name=new(),host=new(),port=new(),token=new(),x=new(),y=new(),correction=new();
     private readonly ComboBox mains=new(){ItemsSource=new[]{"60 Hz","50 Hz"}};
     private readonly CheckBox add=new(){Content="Add as a new node",Margin=new Thickness(3,8,3,3)};
     public string NodeName=>name.Text.Trim();
@@ -278,13 +367,18 @@ public sealed class WidebandNodeDialog : Window
     public string TokenFile=>token.Text.Trim();
     public int Mains=>mains.SelectedIndex==1?50:60;
     public bool Adds=>add.IsChecked==true;
+    /// <summary>Null if both fields are empty.</summary>
+    public WidebandPlace? Place=>x.Text.Trim()==""&&y.Text.Trim()==""?null:new(Value(x),Value(y),correction.Text.Trim()==""?0:Value(correction));
+    private static double Value(TextBox b){Wire.Check(double.TryParse(b.Text.Trim(),NumberStyles.Float,CultureInfo.InvariantCulture,out double v),"enter x and y in metres, for example 12.5, or leave both empty");return v;}
     public WidebandNodeDialog(WidebandProfile? p)
     {
         Title="Wideband node";Width=560;SizeToContent=SizeToContent.Height;WindowStartupLocation=WindowStartupLocation.CenterOwner;ResizeMode=ResizeMode.NoResize;var panel=new StackPanel{Margin=new Thickness(18)};Content=panel;
-        name.Text=p?.Name??"Node 1";host.Text=p?.Host??"";port.Text=(p?.Port??WidebandWire.Port).ToString();token.Text=p?.TokenFile??"";mains.SelectedIndex=p?.MainsHz==50?1:0;
+        name.Text=p?.Name??"Node 1";host.Text=p?.Host??"";port.Text=(p?.Port??WidebandWire.Port).ToString();token.Text=p?.TokenFile??"";mains.SelectedIndex=p?.MainsHz==50?1:0;string N(double? v)=>v?.ToString(CultureInfo.InvariantCulture)??"";x.Text=N(p?.X);y.Text=N(p?.Y);correction.Text=N(p?.CorrectionDb??0);
         foreach(var (label,box) in new (string,UIElement)[]{("Name",name),("Address of the node",host),("Port",port),("Mains frequency for the detector",mains)}){panel.Children.Add(new TextBlock{Text=label});panel.Children.Add(box);}
         panel.Children.Add(new TextBlock{Text="Access token file. Its 32 characters are copied into your local application data and never shown or recorded.",TextWrapping=TextWrapping.Wrap});
         var row=new DockPanel();var browse=new Button{Content="Browse…"};DockPanel.SetDock(browse,Dock.Right);browse.Click+=(_,_)=>{var o=new OpenFileDialog{Title="Access token of the node",Filter="Text file|*.txt|All files|*.*"};if(o.ShowDialog(this)==true)token.Text=o.FileName;};row.Children.Add(browse);row.Children.Add(token);panel.Children.Add(row);
+        panel.Children.Add(new TextBlock{Text="Position for the map (optional): x and y in metres, and a correction in dB if the coils of this node are less sensitive",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0)});
+        var place=new System.Windows.Controls.Primitives.UniformGrid{Rows=1};foreach(var b in new[]{x,y,correction})place.Children.Add(b);panel.Children.Add(place);
         if(p is not null)panel.Children.Add(add);
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right};var save=new Button{Content="Save",IsDefault=true};save.Click+=(_,_)=>DialogResult=true;buttons.Children.Add(new Button{Content="Cancel",IsCancel=true});buttons.Children.Add(save);panel.Children.Add(buttons);
     }

@@ -14,6 +14,10 @@ public sealed record WidebandBlock(int Source,uint Sequence,ulong First,int Band
 /// <summary>State of the gateway, four times a second.</summary>
 public sealed record WidebandState(int Rssi,uint UptimeMs,int Queued,int Limit,int Peak,bool Half,int PowerDbm,uint Dropped,uint Sent,
     int Bad,int Retries,int Resyncs,int Links,int Channel,int Refused,uint Lost,int MemoryKb,int MemoryLowKb,int StreamLoad,int SpectraLoad,byte[] Raw);
+public enum WidebandActivity { Standby, Full, DetectorOnly }
+public readonly record struct WidebandRail(double Volts,double Amperes);
+/// <summary>State of the whole node, every few seconds and also in standby. Supply (input, FPGA board, gateway) and climate are null on boards without sensors.</summary>
+public sealed record WidebandStatus(WidebandActivity Activity,uint UptimeMs,int EverySeconds,bool Asleep,int Rssi,int PowerDbm,WidebandRail[]? Supply,double? Celsius,double? Humidity,byte[] Raw);
 /// <summary>Amplitude in ADC codes and phase in turns for each axis, as sent.</summary>
 public sealed record WidebandLine(double Hz,double Surprise,double[] LevelDb,double[] Turns);
 /// <summary>Detector report. Lines and Floor hold the motor band, then the speed band. Floor is in dB, by axis and block.</summary>
@@ -21,19 +25,24 @@ public sealed record WidebandReport(bool Alarm,uint Number,ulong First,ulong Tic
     double MotorHz,double MainsHz,double ComputeMs,int Missed,WidebandLine[][] Lines,double[][][] Floor,byte[] Raw);
 public sealed record WidebandHello(uint Rate,int BlockSamples,int Axes,int QueueLimit,bool Detector,bool Spectra);
 
-public enum WidebandMode { DetectorAndSamples, Samples, DetectorAndBands, Bands, DetectorBandsOnAlarm, DetectorLines, DetectorBrief }
+public enum WidebandMode { DetectorAndSamples, Samples, DetectorAndBands, Bands, DetectorBandsOnAlarm, DetectorLines, DetectorBrief, Standby }
 public enum WidebandRate { Automatic, Full, Half }
 /// <summary>What a client asks for. Centre 0 leaves the centre of the speed-controller band to the node.</summary>
 public sealed record WidebandRequest(WidebandMode Mode=WidebandMode.DetectorAndSamples,WidebandRate Rate=WidebandRate.Automatic,
     bool Packed=true,int CentreHz=0,int MainsHz=60,int QueueLimit=888)
 {
-    public bool Detects=>Mode is not (WidebandMode.Samples or WidebandMode.Bands);
+    public bool Detects=>Mode is not (WidebandMode.Samples or WidebandMode.Bands or WidebandMode.Standby);
     public bool AllSamples=>Mode is WidebandMode.Samples or WidebandMode.DetectorAndSamples;
-    public bool HasBlocks=>Mode is not (WidebandMode.DetectorLines or WidebandMode.DetectorBrief);
+    /// <summary>Usual data rate in Mbit/s, for strong signals at 250 kS/s.</summary>
+    public double UsualMbit(int axes)=>axes*Mode switch{WidebandMode.Samples or WidebandMode.DetectorAndSamples=>5.4,WidebandMode.Bands or WidebandMode.DetectorAndBands or WidebandMode.DetectorBandsOnAlarm=>2,WidebandMode.DetectorLines=>.03,WidebandMode.DetectorBrief=>.003,_=>0};
+    /// <summary>Signal in dBm that leaves a margin of 15 dB for the data of this mode, by the data sheet of the ESP32-S3.</summary>
+    public double WeakBelow=>Mode switch{WidebandMode.Samples or WidebandMode.DetectorAndSamples=>-62,WidebandMode.Bands or WidebandMode.DetectorAndBands or WidebandMode.DetectorBandsOnAlarm=>-73,_=>-76};
+    public bool HasBlocks=>Mode is not (WidebandMode.DetectorLines or WidebandMode.DetectorBrief or WidebandMode.Standby);
     public uint Options
     {
         get
         {
+            if(Mode==WidebandMode.Standby)return 0;
             uint o=(uint)Rate|(Packed?0u:512u)|(MainsHz==50?16384u:0u);
             if(Mode!=WidebandMode.Samples)o|=(uint)((CentreHz+5)/10)<<16;
             return o|Mode switch
@@ -58,7 +67,7 @@ public sealed record WidebandRequest(WidebandMode Mode=WidebandMode.DetectorAndS
 
 public static class WidebandWire
 {
-    public const int Port=39062,BlockHeader=36,MaxPayload=6144,RequestSize=44,HelloSize=16,StateSize=46,ReportHeader=40,TokenSize=32,MaxReport=4096;
+    public const int Port=39062,BlockHeader=36,MaxPayload=6144,RequestSize=44,HelloSize=16,StateSize=46,ReportHeader=40,StatusSize=32,TokenSize=32,MaxReport=4096;
     /// <summary>The noise floor of the speed band starts at this bin of 8192. That of the motor band starts at 0.</summary>
     public const int SpeedFloorBin=2880;
     public const double TickHz=48e6,VoltsPerCode=2.5/8388608;
@@ -66,10 +75,11 @@ public static class WidebandWire
     private static uint U32(ReadOnlySpan<byte> b,int p)=>BinaryPrimitives.ReadUInt32BigEndian(b[p..]);
     private static ulong U48(ReadOnlySpan<byte> b,int p)=>(ulong)U16(b,p)<<32|U32(b,p+2);
 
-    public static byte[] Request(WidebandRequest r,ReadOnlySpan<byte> token)
+    /// <param name="status">Asks for status records beside the stream. Only for a node that has confirmed standby before, because older firmware does not know this.</param>
+    public static byte[] Request(WidebandRequest r,ReadOnlySpan<byte> token,bool status=false)
     {
         r.Check();Wire.Check(token.Length==TokenSize,"access token must have 32 characters");
-        byte[] b=new byte[RequestSize];"AX2S"u8.CopyTo(b);BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(4),(uint)r.QueueLimit);
+        byte[] b=new byte[RequestSize];"AX2S"u8.CopyTo(b);BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(4),(uint)r.QueueLimit|(r.Mode==WidebandMode.Standby?0x10000u:0)|(status?0x20000u:0));
         BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(8),r.Options);token.CopyTo(b.AsSpan(12));return b;
     }
     public static WidebandHello ParseHello(ReadOnlySpan<byte> b)
@@ -88,6 +98,7 @@ public static class WidebandWire
             int n=(int)U16(b,8);Wire.Check(n<=MaxPayload && n%3==0,"block size");return BlockHeader+n+4;
         }
         if(b[0]=='G' && b[1]=='2')return StateSize;
+        if(b[0]=='N' && b[1]=='1')return StatusSize;
         if(b[0]=='D' && b[1]=='1')
         {
             if(b.Length<ReportHeader)return 0;
@@ -110,6 +121,14 @@ public static class WidebandWire
         return new((sbyte)b[3],U32(b,4),(int)U16(b,8),(int)U16(b,10),(int)U16(b,12),b[14]!=0,b[15],U32(b,16),U32(b,20),
             (int)U16(b,24),(int)U16(b,26),(int)U16(b,28),(int)U16(b,30),b[32],b[33],U32(b,34),b[38],b[39],b[40],b[41],b);
     }
+    public static WidebandStatus ParseStatus(byte[] b)
+    {
+        Wire.Check(b.Length==StatusSize && b[0]=='N' && b[1]=='1' && b[2]==1,"status header");CheckCrc(b);Wire.Check(b[3]<=2 && b[8]>0,"status fields");
+        WidebandRail Rail(int p)=>new((short)U16(b,p)/1000.0,(short)U16(b,p+2)/1000.0);bool climate=(b[9]&4)!=0;
+        return new((WidebandActivity)b[3],U32(b,4),b[8],(b[9]&1)!=0,(sbyte)b[10],(sbyte)b[11],(b[9]&2)!=0?[Rail(12),Rail(16),Rail(20)]:null,climate?(short)U16(b,24)/100.0:null,climate?U16(b,26)/100.0:null,b);
+    }
+    /// <summary>Any record of the node.</summary>
+    public static object Parse(byte[] b)=>b[0] switch{(byte)'S'=>ParseBlock(b),(byte)'G'=>ParseState(b),(byte)'N'=>ParseStatus(b),_=>ParseReport(b)};
     public static WidebandReport ParseReport(byte[] b)
     {
         Wire.Check(b.Length>=ReportHeader+4 && b[0]=='D' && b[1]=='1' && b[2]==1 && RecordLength(b)==b.Length,"report header");CheckCrc(b);

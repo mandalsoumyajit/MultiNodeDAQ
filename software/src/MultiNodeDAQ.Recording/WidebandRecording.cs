@@ -41,6 +41,8 @@ public sealed class WidebandRecording : IAsyncDisposable
         lock(gate)return new{format="wblog",version=1,recording=Id.ToString("N"),state,directory=DirectoryPath,started,seconds=(DateTimeOffset.UtcNow-started).TotalSeconds,queued_bytes=queued,peak_queued_bytes=peak,queue_limit=options.QueueBytes,
             errors=problems.ToArray(),nodes=writers.Select(w=>w.Snapshot()).ToArray(),segment_count=segments.Count,segments=(all?segments:segments.TakeLast(4)).ToArray(),software=build};
     }
+    /// <summary>The few values that a display needs, whatever the number of nodes.</summary>
+    public object Overview(){lock(gate)return new{state,directory=DirectoryPath,seconds=(DateTimeOffset.UtcNow-started).TotalSeconds,nodes=writers.Count,bytes=writers.Sum(w=>w.Bytes),errors=problems.ToArray()};}
     private void SaveManifest()
     {
         byte[] bytes=JsonSerializer.SerializeToUtf8Bytes(Snapshot(true),new JsonSerializerOptions{WriteIndented=true});string temp=Path.Combine(DirectoryPath,"manifest.pending.json");
@@ -67,6 +69,7 @@ public sealed class WidebandRecording : IAsyncDisposable
         internal string FileName {get;}
         internal Task Done {get;}
         internal Writer(WidebandRecording owner,string node,string file){this.owner=owner;this.node=node;FileName=file;Done=Task.Factory.StartNew(Run,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);}
+        internal long Bytes=>Interlocked.Read(ref bytes);
         internal object Snapshot()=>new{node,file=FileName,records=Interlocked.Read(ref records),bytes=Interlocked.Read(ref bytes),flushed_bytes=Interlocked.Read(ref flushed)};
         internal void Complete()=>channel.Writer.TryComplete();
         /// <summary>Queues one record. Returns false once the recording has ended or failed.</summary>

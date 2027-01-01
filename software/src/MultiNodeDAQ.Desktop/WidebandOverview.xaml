@@ -1,0 +1,57 @@
+<UserControl x:Class="MultiNodeDAQ.Desktop.WidebandOverview" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:MultiNodeDAQ.Desktop">
+<UserControl.Resources>
+<Style x:Key="Cell" TargetType="TextBlock"><Setter Property="Margin" Value="6,0"/><Setter Property="VerticalAlignment" Value="Center"/><Setter Property="TextTrimming" Value="CharacterEllipsis"/></Style>
+<Style x:Key="LongCell" TargetType="TextBlock" BasedOn="{StaticResource Cell}"><Setter Property="ToolTip" Value="{Binding Nodes}"/></Style>
+<Style x:Key="Number" TargetType="TextBlock" BasedOn="{StaticResource Cell}"><Setter Property="HorizontalAlignment" Value="Right"/></Style>
+<Style x:Key="AlarmCell" TargetType="TextBlock" BasedOn="{StaticResource Cell}"><Style.Triggers><DataTrigger Binding="{Binding IsAlarm}" Value="True"><Setter Property="Foreground" Value="#B3261E"/><Setter Property="FontWeight" Value="Bold"/></DataTrigger></Style.Triggers></Style>
+<Style x:Key="StateCell" TargetType="TextBlock" BasedOn="{StaticResource Cell}"><Setter Property="ToolTip" Value="{Binding State}"/><Style.Triggers><DataTrigger Binding="{Binding IsTrouble}" Value="True"><Setter Property="Foreground" Value="#B3261E"/></DataTrigger></Style.Triggers></Style>
+<Style x:Key="SignalCell" TargetType="TextBlock" BasedOn="{StaticResource Number}"><Style.Triggers><DataTrigger Binding="{Binding IsWeak}" Value="True"><Setter Property="Foreground" Value="#8A5A00"/><Setter Property="FontWeight" Value="Bold"/></DataTrigger></Style.Triggers></Style>
+<Style x:Key="GapCell" TargetType="TextBlock" BasedOn="{StaticResource Number}"><Style.Triggers><DataTrigger Binding="{Binding HasGaps}" Value="True"><Setter Property="Foreground" Value="#8A5A00"/><Setter Property="FontWeight" Value="Bold"/></DataTrigger></Style.Triggers></Style>
+<Style x:Key="NumberHead" TargetType="DataGridColumnHeader"><Setter Property="HorizontalContentAlignment" Value="Right"/><Setter Property="Padding" Value="6,5"/><Setter Property="Background" Value="#EEF1F5"/><Setter Property="BorderBrush" Value="#DCE1E8"/><Setter Property="BorderThickness" Value="0,0,0,1"/></Style>
+<Style x:Key="TextHead" TargetType="DataGridColumnHeader" BasedOn="{StaticResource NumberHead}"><Setter Property="HorizontalContentAlignment" Value="Left"/></Style>
+</UserControl.Resources>
+<DockPanel>
+<WrapPanel DockPanel.Dock="Top">
+<Button x:Name="ConnectMany" Content="Connect all" Click="Connect" ToolTip="Connecting leaves the nodes in standby"/>
+<TextBlock Text="Mode" VerticalAlignment="Center"/><ComboBox x:Name="ManyMode" MinWidth="200" SelectionChanged="ModeChanged" ToolTip="What these nodes send after Start"/>
+<Button x:Name="StartMany" Content="Start all" Click="Start" ToolTip="Connects where needed, then measures in the chosen mode"/><Button x:Name="StopMany" Content="Stop all" Click="Stop" ToolTip="Back to standby. The nodes save power and detect nothing"/>
+<Button x:Name="DisconnectMany" Content="Disconnect all" Click="Disconnect"/><Button x:Name="RemoveMany" Content="Remove from the list…" Click="Remove" Visibility="Collapsed" ToolTip="Forgets the selected nodes and their access tokens"/><Button x:Name="ClearSelection" Content="Clear selection" Click="Clear" Visibility="Collapsed"/>
+<TextBlock x:Name="Cost" VerticalAlignment="Center" Foreground="#5D6B7E"/>
+</WrapPanel>
+<WrapPanel DockPanel.Dock="Top">
+<CheckBox x:Name="Share" Content="In an alarm, add the bands of the strongest nodes" Margin="6" VerticalAlignment="Center" VerticalContentAlignment="Center" Click="ShareChanged" ToolTip="For nodes in the mode &quot;Detector only, all reports&quot;. At most two nodes of each Wi-Fi channel send their bands, until 5 s after the alarm"/>
+<TextBlock Text="Limit for each Wi-Fi channel" VerticalAlignment="Center"/><TextBox x:Name="Limit" Text="20" Width="50" LostKeyboardFocus="ShareChanged" ToolTip="The service adds no bands beyond this. What you start yourself is not limited"/><TextBlock Text="Mbit/s" VerticalAlignment="Center"/>
+<TextBlock x:Name="Channels" Margin="14,0,0,0" VerticalAlignment="Center" Foreground="#5D6B7E"/>
+</WrapPanel>
+<Grid x:Name="SourcePanel" DockPanel.Dock="Bottom" Height="230" Margin="4,2" Visibility="Collapsed"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="MapColumn" Width="380"/></Grid.ColumnDefinitions>
+<DockPanel><TextBlock DockPanel.Dock="Top" FontWeight="SemiBold" Text="Sources" ToolTip="Nodes that hear the same lines at the same time, in the modes that send all reports. A source equally strong at four nodes or more is probably far away"/>
+<DataGrid x:Name="SourceGrid" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" CanUserSortColumns="False" CanUserReorderColumns="False" CanUserResizeRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#E6EAF0" BorderBrush="#DCE1E8" Background="White" RowHeight="26" Focusable="False">
+<DataGrid.CellStyle><Style TargetType="DataGridCell"><Setter Property="BorderThickness" Value="0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/><Setter Property="Focusable" Value="False"/><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#233044"/></Style></DataGrid.CellStyle>
+<DataGrid.RowStyle><Style TargetType="DataGridRow"><Style.Triggers><DataTrigger Binding="{Binding Current}" Value="True"><Setter Property="Background" Value="#FBE3E1"/></DataTrigger></Style.Triggers></Style></DataGrid.RowStyle>
+<DataGrid.Columns>
+<DataGridTextColumn Header="No." Width="42" Binding="{Binding Number}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Since" Width="88" Binding="{Binding Since}" ElementStyle="{StaticResource Cell}" HeaderStyle="{StaticResource TextHead}"/>
+<DataGridTextColumn Header="Duration" Width="76" Binding="{Binding Duration}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Motor (Hz)" Width="84" Binding="{Binding Motor}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Position (m)" Width="140" Binding="{Binding Position}" ElementStyle="{StaticResource Cell}" HeaderStyle="{StaticResource TextHead}"/>
+<DataGridTextColumn Header="Nodes (level against the strongest)" Width="318" Binding="{Binding Nodes}" ElementStyle="{StaticResource LongCell}" HeaderStyle="{StaticResource TextHead}"/>
+</DataGrid.Columns></DataGrid></DockPanel>
+<local:WidebandMap x:Name="Map" Grid.Column="1" Margin="6,0,0,0"/>
+</Grid>
+<TextBlock DockPanel.Dock="Bottom" Foreground="#5D6B7E" TextWrapping="Wrap" Text="Double-click a node to see its plots. Select nodes with Ctrl or Shift to start or stop only those. Nodes with an alarm come first, then those without a connection."/>
+<DataGrid x:Name="Grid" AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended" HeadersVisibility="Column" CanUserSortColumns="False" CanUserReorderColumns="False" CanUserResizeRows="False" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#E6EAF0" BorderBrush="#DCE1E8" Background="White" RowHeight="28" Margin="4,2" EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling" SelectionChanged="Selected" MouseDoubleClick="OpenNode" PreviewKeyDown="Keys">
+<DataGrid.Resources><SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#D4E4FF"/><SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#233044"/><SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#D4E4FF"/><SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#233044"/></DataGrid.Resources>
+<DataGrid.CellStyle><Style TargetType="DataGridCell"><Setter Property="BorderThickness" Value="0"/><Setter Property="FocusVisualStyle" Value="{x:Null}"/></Style></DataGrid.CellStyle>
+<DataGrid.RowStyle><Style TargetType="DataGridRow"><Setter Property="AutomationProperties.Name" Value="{Binding Name}"/><Style.Triggers><DataTrigger Binding="{Binding IsAlarm}" Value="True"><Setter Property="Background" Value="#FBE3E1"/></DataTrigger></Style.Triggers></Style></DataGrid.RowStyle>
+<DataGrid.Columns>
+<DataGridTextColumn Header="Node" Width="160" Binding="{Binding Name}" ElementStyle="{StaticResource Cell}" HeaderStyle="{StaticResource TextHead}"/>
+<DataGridTextColumn Header="Alarm" Width="150" Binding="{Binding Alarm}" ElementStyle="{StaticResource AlarmCell}" HeaderStyle="{StaticResource TextHead}"/>
+<DataGridTextColumn Header="Score" Width="60" Binding="{Binding Score}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Motor (Hz)" Width="85" Binding="{Binding Motor}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Signal (dBm)" Width="110" Binding="{Binding Signal}" ElementStyle="{StaticResource SignalCell}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Data rate" Width="95" Binding="{Binding Rate}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Gaps" Width="55" Binding="{Binding Gaps}" ElementStyle="{StaticResource GapCell}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="Last data" Width="80" Binding="{Binding Last}" ElementStyle="{StaticResource Number}" HeaderStyle="{StaticResource NumberHead}"/>
+<DataGridTextColumn Header="State" Width="302" Binding="{Binding State}" ElementStyle="{StaticResource StateCell}" HeaderStyle="{StaticResource TextHead}"/>
+</DataGrid.Columns></DataGrid>
+</DockPanel></UserControl>
