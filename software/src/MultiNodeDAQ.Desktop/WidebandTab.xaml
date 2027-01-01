@@ -12,7 +12,7 @@
 <ComboBox x:Name="Rate" MinWidth="110" SelectionChanged="SettingChanged" ToolTip="Applies to samples only. Bands always have their full rate"><ComboBoxItem Content="Automatic rate"/><ComboBoxItem Content="Always full rate"/><ComboBoxItem Content="Always half rate"/></ComboBox>
 <CheckBox x:Name="Packed" Content="Packed" IsChecked="True" Margin="6" VerticalAlignment="Center" Checked="SettingChanged" Unchecked="SettingChanged" ToolTip="Without loss. Off needs up to twice the data rate"/>
 <TextBlock x:Name="CentreLabel" Text="Centre (Hz)" VerticalAlignment="Center"/><TextBox x:Name="Centre" Text="0" Width="70" TextChanged="SettingChanged" ToolTip="Centre of the speed-controller band. 0 uses the setting of the node."/>
-<Button x:Name="StartButton" Content="Start" Click="Start" ToolTip="Full power: measure and send in the chosen mode"/><Button x:Name="StopButton" Content="Stop" Click="Stop" ToolTip="Back to standby. The node saves power and detects nothing"/>
+<Button x:Name="StartButton" Content="Start" Click="Start" ToolTip="Full power: measure and send in the chosen mode"/><Button x:Name="StopButton" Content="Stop" Click="Stop" ToolTip="Back to standby. The node saves power and detects nothing"/><Button x:Name="SleepButton" Content="Sleep…" Click="Sleep" ToolTip="Deep sleep with the Wi-Fi off. The node cannot be reached until it checks in. Start and Wake take effect at the next check-in"/>
 <Button x:Name="RecordButton" Content="Start recording…" Click="Record"/><Button Content="Open recording…" Click="OpenRecording"/><Button x:Name="LiveButton" Content="Back to live" Click="BackToLive" Visibility="Collapsed"/>
 </WrapPanel>
 <TextBlock x:Name="Link" Text="Not connected" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -21,6 +21,9 @@
 <Border DockPanel.Dock="Bottom" x:Name="ReplayBar" Style="{StaticResource Panel}" Visibility="Collapsed"><DockPanel>
 <ComboBox x:Name="Tracks" SelectionChanged="TrackChanged"/><Button x:Name="PlayButton" Content="Play" Click="Play"/><Button Content="Export shown samples…" Click="Export"/><TextBlock x:Name="ReplayPosition" DockPanel.Dock="Right" MinWidth="170" VerticalAlignment="Center"/><Slider x:Name="Seek" Minimum="0" Maximum="1" VerticalAlignment="Center" ValueChanged="SeekChanged"/>
 </DockPanel></Border>
+<Border DockPanel.Dock="Top" x:Name="FoundBar" Background="#E8F0FE" BorderBrush="#B9CDF5" BorderThickness="1" CornerRadius="3" Margin="4,2" Padding="4,1" Visibility="Collapsed"><WrapPanel>
+<TextBlock x:Name="FoundText" VerticalAlignment="Center" Margin="6,0,10,0"/><Button x:Name="FoundAdd" Content="Add…" Click="AddFound" ToolTip="Choose names and access tokens for the new nodes"/><Button Content="Hide" Click="HideFound" ToolTip="Until the program starts again"/>
+</WrapPanel></Border>
 <local:WidebandOverview x:Name="Overview" DockPanel.Dock="Top" Visibility="Collapsed"/>
 <WrapPanel x:Name="ViewBar" DockPanel.Dock="Top">
 <TextBlock Text="Shown time" VerticalAlignment="Center"/><ComboBox x:Name="Span" SelectedIndex="2" SelectionChanged="ViewChanged"><ComboBoxItem Content="10 ms"/><ComboBoxItem Content="50 ms"/><ComboBoxItem Content="100 ms"/><ComboBoxItem Content="500 ms"/><ComboBoxItem Content="2 s"/></ComboBox>

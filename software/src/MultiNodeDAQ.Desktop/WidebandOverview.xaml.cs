@@ -33,6 +33,8 @@ public sealed partial class WidebandRow(string name) : INotifyPropertyChanged
     internal bool Known {get;private set;}
     internal bool Connected {get;private set;}
     internal bool Standby {get;private set;}
+    /// <summary>In deep sleep or on the way there, because the user wants it.</summary>
+    internal bool Sleeps {get;private set;}
     internal bool Detects {get;private set;}
     /// <summary>The service has added the bands for an alarm.</summary>
     internal bool Extra {get;private set;}
@@ -43,12 +45,13 @@ public sealed partial class WidebandRow(string name) : INotifyPropertyChanged
     internal void Update(JsonElement? row)
     {
         string before=string.Join('\n',State,Alarm,Score,Motor,Signal,Rate,Gaps,Last,IsAlarm,IsTrouble,IsWeak);
-        if(row is not {} n){Known=Connected=Standby=Detects=Extra=IsAlarm=IsTrouble=IsWeak=HasGaps=false;State="Not connected";Mode=Alarm=Score=Motor=Signal=Rate=Gaps=Last="";Mbit=0;Group=3;}
+        if(row is not {} n){Known=Connected=Standby=Sleeps=Detects=Extra=IsAlarm=IsTrouble=IsWeak=HasGaps=false;State="Not connected";Mode=Alarm=Score=Motor=Signal=Rate=Gaps=Last="";Mbit=0;Group=3;}
         else
         {
             double? V(string k)=>n.GetProperty(k) is {ValueKind:JsonValueKind.Number} v?v.GetDouble():null;string F(double? v,string f="N0")=>v?.ToString(f,CultureInfo.InvariantCulture)??"";string status=n.GetProperty("status").GetString()!,problem=n.GetProperty("problem").GetString()!;
             Known=true;Connected=n.GetProperty("connected").GetBoolean();Mode=n.GetProperty("mode").GetString()!;Standby=Mode==nameof(WidebandMode.Standby);Extra=n.GetProperty("bands_by_service").GetBoolean();IsAlarm=Connected&&n.GetProperty("alarm").ValueKind==JsonValueKind.True;Detects=Connected&&!Standby&&n.GetProperty("alarm").ValueKind is JsonValueKind.True or JsonValueKind.False;
-            IsTrouble=!Connected&&(problem!=""||V("age_seconds")>0);State=!Connected?Capital(status)+(problem==""?"":": "+problem):Standby?"Standby":WidebandOverview.ModeText(Mode)+(Extra?" + bands now":"");
+            var sleep=WidebandSleep.Of(n);Sleeps=WidebandSleep.Wanted(n);
+            IsTrouble=sleep?.Trouble??(!Connected&&(problem!=""||V("age_seconds")>0));State=sleep is {} s?s.Text:!Connected?Capital(status)+(problem==""?"":": "+problem):Standby?"Standby":WidebandOverview.ModeText(Mode)+(Extra?" + bands now":"");
             double? since=V("alarm_age_seconds");Alarm=IsAlarm?"ALARM"+(n.GetProperty("alarm_began") is {ValueKind:JsonValueKind.String} b?" "+b.GetDateTimeOffset().ToLocalTime().ToString("HH:mm:ss.f",CultureInfo.InvariantCulture):""):since is {} a?"last "+Ago(a)+" ago":Detects?"no":"";Score=Connected&&!Standby?F(V("score")):"";Motor=Connected&&!Standby?F(V("motor_hz")):"";
             IsWeak=Connected&&V("rssi")<WidebandOverview.WeakBelow(Mode,Extra);Signal=Connected?F(V("rssi"))+(IsWeak?"  weak":""):"";Mbit=V("mbit_per_second")??0;Rate=!Connected||Standby?"":WidebandOverview.RateText(Mbit);HasGaps=!Standby&&V("gaps")>0;Gaps=Connected&&!Standby?F(V("gaps")):"";
             Last=V("age_seconds") is {} age?age<2?"now":Ago(age):"";Group=IsAlarm||since<10?0:IsTrouble?1:2;
@@ -70,6 +73,8 @@ public partial class WidebandOverview : UserControl
     private bool busy;
     /// <summary>Connects, or changes the mode of, these nodes. Mode Standby stops them.</summary>
     internal Func<string[],string,Task> Request {get;set;}=(_,_)=>Task.CompletedTask;
+    /// <summary>Sends these nodes into deep sleep, with the interval in seconds.</summary>
+    internal Func<string[],int,Task> Sleeps {get;set;}=(_,_)=>Task.CompletedTask;
     internal Func<string[],Task> Leave {get;set;}=_=>Task.CompletedTask;
     internal Func<string[],Task> Forget {get;set;}=_=>Task.CompletedTask;
     public Action<string> Opened {get;set;}=_=>{};
@@ -129,8 +134,8 @@ public partial class WidebandOverview : UserControl
     /// <summary>One line for the whole list, and whether something in it needs attention.</summary>
     public (string Text,bool Attention) Summary()
     {
-        int connected=rows.Count(r=>r.Connected),detect=rows.Count(r=>r.Detects),standby=rows.Count(r=>r.Connected&&r.Standby),alarm=rows.Count(r=>r.IsAlarm),trouble=rows.Count(r=>r.IsTrouble),weak=rows.Count(r=>r.IsWeak),gaps=rows.Count(r=>r.HasGaps);
-        var parts=new List<string>{$"{rows.Count} node{(rows.Count==1?"":"s")}",$"{connected} connected",$"{detect} detecting"};if(standby>0)parts.Add($"{standby} in standby");if(alarm>0)parts.Add($"{alarm} with an alarm");if(trouble>0)parts.Add($"{trouble} without a connection");if(weak>0)parts.Add($"{weak} with a weak signal");if(gaps>0)parts.Add($"{gaps} with gaps");
+        int connected=rows.Count(r=>r.Connected),detect=rows.Count(r=>r.Detects),standby=rows.Count(r=>r.Connected&&r.Standby),alarm=rows.Count(r=>r.IsAlarm),trouble=rows.Count(r=>r.IsTrouble),weak=rows.Count(r=>r.IsWeak),gaps=rows.Count(r=>r.HasGaps),asleep=rows.Count(r=>r.Sleeps);
+        var parts=new List<string>{$"{rows.Count} node{(rows.Count==1?"":"s")}",$"{connected} connected",$"{detect} detecting"};if(standby>0)parts.Add($"{standby} in standby");if(asleep>0)parts.Add($"{asleep} asleep");if(alarm>0)parts.Add($"{alarm} with an alarm");if(trouble>0)parts.Add($"{trouble} without a connection");if(weak>0)parts.Add($"{weak} with a weak signal");if(gaps>0)parts.Add($"{gaps} with gaps");
         parts.Add(RateText(rows.Sum(r=>r.Mbit))+" in all");return(string.Join("  ·  ",parts),trouble+weak+gaps>0);
     }
     private WidebandRow[] Targets=>Grid.SelectedItems.Count>0?Grid.SelectedItems.Cast<WidebandRow>().ToArray():rows.ToArray();
@@ -140,14 +145,17 @@ public partial class WidebandOverview : UserControl
         if(ClearSelection is null)return;var t=Targets;int chosen=Grid.SelectedItems.Count;string which=chosen>0?$"{chosen} selected":"all";
         ConnectMany.Content="Connect "+which;StartMany.Content="Start "+which;StopMany.Content="Stop "+which;DisconnectMany.Content="Disconnect "+which;ClearSelection.Visibility=chosen>0?Visibility.Visible:Visibility.Collapsed;
         RemoveMany.Visibility=chosen>0&&t.All(r=>!r.Known)?Visibility.Visible:Visibility.Collapsed;RemoveMany.IsEnabled=!busy;
-        ConnectMany.IsEnabled=!busy&&t.Any(r=>!r.Known);StartMany.IsEnabled=!busy&&t.Any(r=>r.Mode!=Chosen.ToString());StopMany.IsEnabled=!busy&&t.Any(r=>r.Known&&!r.Standby);DisconnectMany.IsEnabled=!busy&&t.Any(r=>r.Known);
+        ConnectMany.IsEnabled=!busy&&t.Any(r=>!r.Known);StartMany.IsEnabled=!busy&&t.Any(r=>r.Mode!=Chosen.ToString());bool sleeping=t.Any(r=>r.Sleeps);WakeMany.Visibility=sleeping?Visibility.Visible:Visibility.Collapsed;WakeMany.Content="Wake "+which;WakeMany.IsEnabled=!busy;SleepMany.Content="Sleep "+which+"…";SleepMany.IsEnabled=!busy&&t.Any(r=>r.Known&&!r.Sleeps);
+        StopMany.IsEnabled=!busy&&t.Any(r=>r.Known&&!r.Standby);DisconnectMany.IsEnabled=!busy&&t.Any(r=>r.Known);
         double mbit=new WidebandRequest(Chosen).UsualMbit(3)*t.Length;Cost.Text=t.Length==0?"":$"About {RateText(mbit)} for {t.Length} node{(t.Length==1?"":"s")}"+(Chosen==WidebandMode.DetectorBandsOnAlarm?" if all have an alarm":"")+(mbit>20?". One Wi-Fi channel carries about 26 Mbit/s":"");Cost.Foreground=WidebandPlot.Frozen(mbit>20?"#8A5A00":"#5D6B7E");
     }
     private async void Act(Func<Task> action){if(busy)return;busy=true;UpdateButtons();try{await action();}finally{busy=false;UpdateButtons();}}
     private static string[] Names(IEnumerable<WidebandRow> r)=>r.Select(x=>x.Name).ToArray();
     private void Connect(object sender,RoutedEventArgs e)=>Act(()=>Request(Names(Targets.Where(r=>!r.Known)),nameof(WidebandMode.Standby)));
     private void Start(object sender,RoutedEventArgs e)=>Act(()=>Request(Names(Targets),Chosen.ToString()));
-    private void Stop(object sender,RoutedEventArgs e)=>Act(()=>Request(Names(Targets.Where(r=>r.Known)),nameof(WidebandMode.Standby)));
+    private void Stop(object sender,RoutedEventArgs e)=>Act(()=>Request(Names(Targets.Where(r=>r.Known&&!r.Sleeps)),nameof(WidebandMode.Standby)));
+    private void Sleep(object sender,RoutedEventArgs e)=>WidebandSleep.Choose(SleepMany,s=>Act(()=>Sleeps(Names(Targets.Where(r=>r.Known&&!r.Sleeps)),s)));
+    private void Wake(object sender,RoutedEventArgs e)=>Act(()=>Request(Names(Targets.Where(r=>r.Sleeps)),nameof(WidebandMode.Standby)));
     private void Disconnect(object sender,RoutedEventArgs e)=>Act(()=>Leave(Names(Targets.Where(r=>r.Known))));
     private void Remove(object sender,RoutedEventArgs e)=>Act(()=>Forget(Names(Targets)));
     private void Clear(object sender,RoutedEventArgs e)=>Grid.UnselectAll();

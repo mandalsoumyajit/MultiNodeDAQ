@@ -21,8 +21,9 @@ public sealed record WidebandFault(double At,string Kind,double Value=0)
 /// <param name="JitterMs">Mean of a random delay of the link, every 50 ms or for each report.</param>
 /// <param name="Gain">Factor for the lines in the reports over the time of the stream.</param>
 /// <param name="Sources">What the reports tell instead of the lines in the samples. A line that is too weak is left out, and the alarm needs six clear ones.</param>
+/// <param name="CheckInSeconds">How long the node can be reached between two deep sleeps. 0 for a node with older firmware, which has no deep sleep.</param>
 /// <param name="Groups">If above 0, sends this many groups of blocks as fast as the client reads, always in the same way, and ends.</param>
-public sealed record WidebandScenario(string Kind="tones",uint Rate=250_000,int Axes=3,double Speed=1,bool Detector=true,bool Spectra=true,int Groups=0,double GraceSeconds=10,int Seed=1,double AlarmFrom=0,double AlarmTo=double.PositiveInfinity,WidebandFault[]? Faults=null,bool Standby=true,int StatusSeconds=10,bool Sensors=true,int Rssi=-20,double ClockPpm=0,double JitterMs=0,int Channel=11,Func<double,double>? Gain=null,WidebandSource[]? Sources=null);
+public sealed record WidebandScenario(string Kind="tones",uint Rate=250_000,int Axes=3,double Speed=1,bool Detector=true,bool Spectra=true,int Groups=0,double GraceSeconds=10,int Seed=1,double AlarmFrom=0,double AlarmTo=double.PositiveInfinity,WidebandFault[]? Faults=null,bool Standby=true,int StatusSeconds=10,bool Sensors=true,int Rssi=-20,double ClockPpm=0,double JitterMs=0,int Channel=11,Func<double,double>? Gain=null,WidebandSource[]? Sources=null,double CheckInSeconds=20);
 
 /// <summary>Stands in for the gateway of a wideband node. Follows the queue, half rate, detector and
 /// reconnection rules of the real node, without the radio and the FPGA. Reports are made up from the known lines.</summary>
@@ -45,6 +46,7 @@ public sealed class WidebandSimulator : IAsyncDisposable
     private int starts,reloads,faultCount,limit=888,peak,word=100;
     private long queued;
     private uint options;
+    private bool ordered,inDeepSleep,checking,reset;private uint deep;private int checkIns;private long wokeMs; // deep sleep
     private bool armed,client,half,damageNext,standby,tells,slept;
     private double behind; // seconds of stream time that a stopped stream did not produce
     private long clientLost,stallUntil,awayUntil;
@@ -55,12 +57,23 @@ public sealed class WidebandSimulator : IAsyncDisposable
     public WidebandSimulator(WidebandScenario scenario,string address="127.0.0.1",int port=0,string token=TestToken,WidebandSignal? signal=null)
     {
         s=scenario;this.signal=signal??new(s.Kind,s.Rate,s.Axes,s.Seed);this.token=System.Text.Encoding.ASCII.GetBytes(token);Wire.Check(this.token.Length==32,"token of 32 characters");
-        faults=new((s.Faults??[]).OrderBy(f=>f.At));listener=new(IPAddress.Parse(address),port);
+        asked=port;faults=new((s.Faults??[]).OrderBy(f=>f.At));listener=new(IPAddress.Parse(address),port);
     }
+    private readonly int asked;
     public int Port {get;private set;}
+    /// <summary>A made-up MAC address. The first byte marks it as not given by a manufacturer.</summary>
+    public string Id {get;init;}="02:00:00:00:00:01";
+    /// <summary>Never started, but answers as if it were at its port. For tests of forged answers.</summary>
+    public bool Pretends {get;init;}
+    /// <summary>Answer to the question of a PC, or null while the node is not on the network.</summary>
+    internal byte[]? Identity(byte[] nonce)
+    {lock(gate)return Port==0 && !Pretends || stop.IsCancellationRequested || inDeepSleep || Stopwatch.GetTimestamp()<awayUntil?null:WidebandIdentity.Answer(Id,Pretends?asked:Port,(byte)((client?1:0)|2|(s.Detector?4:0)|(checking?8:0)),s.Axes,s.Rate,UpMs,nonce,token);}
+    private uint UpMs=>(uint)(clock.ElapsedMilliseconds-wokeMs);
+    /// <summary>As after a new battery: ends a deep sleep, and the node stays in standby.</summary>
+    public void Reset(){lock(gate)reset=true;}
     /// <summary>Ends when a script has been sent.</summary>
     public Task Finished=>serve!;
-    public object Snapshot(){lock(gate)return new{sequence,index,lost,dropped,sent,links,starts,half,standby,queued_blocks=Full(queued),peak,armed,client,reports=number};}
+    public object Snapshot(){lock(gate)return new{deep_sleep=inDeepSleep,check_ins=checkIns,sequence,index,lost,dropped,sent,links,starts,half,standby,queued_blocks=Full(queued),peak,armed,client,reports=number};}
     public void Start(){listener.Start(2);Port=((IPEndPoint)listener.LocalEndpoint).Port;serve=Task.Run(s.Groups>0?Script:Serve);if(s.Groups==0)produce=Task.Run(Produce);}
     private static int Full(long bytes)=>(int)((bytes+6183)/6184);
     private bool Whole=>(options&32768)!=0;
@@ -134,13 +147,13 @@ public sealed class WidebandSimulator : IAsyncDisposable
     private double Normal()=>Math.Sqrt(-2*Math.Log(1-scatter.NextDouble()))*Math.Cos(2*Math.PI*scatter.NextDouble());
     private byte[] State()
     {
-        byte[] b=new byte[46];b[0]=(byte)'G';b[1]=(byte)'2';b[2]=2;b[3]=unchecked((byte)s.Rssi);P32(b,4,(uint)(s.Groups>0?sent:clock.ElapsedMilliseconds));P16(b,8,Full(queued));P16(b,10,limit);P16(b,12,peak);
+        byte[] b=new byte[46];b[0]=(byte)'G';b[1]=(byte)'2';b[2]=2;b[3]=unchecked((byte)s.Rssi);P32(b,4,s.Groups>0?sent:UpMs);P16(b,8,Full(queued));P16(b,10,limit);P16(b,12,peak);
         b[14]=(byte)(half?1:0);b[15]=2;P32(b,16,dropped);P32(b,20,sent);P16(b,30,links);b[32]=(byte)s.Channel;P32(b,34,lost);b[38]=101;b[39]=19;b[40]=60;b[41]=20;return Seal(b);
     }
     /// <summary>State of the whole node with made-up sensor values.</summary>
     private byte[] Status()
     {
-        byte[] b=new byte[32];b[0]=(byte)'N';b[1]=(byte)'1';b[2]=1;b[3]=(byte)(!armed?0:Wanted==0?2:1);P32(b,4,(uint)clock.ElapsedMilliseconds);b[8]=(byte)s.StatusSeconds;b[9]=(byte)((armed?0:1)|(s.Sensors?6:0));b[10]=unchecked((byte)s.Rssi);b[11]=2;
+        byte[] b=new byte[32];b[0]=(byte)'N';b[1]=(byte)'1';b[2]=1;b[3]=(byte)(!armed?0:Wanted==0?2:1);P32(b,4,UpMs);b[8]=(byte)s.StatusSeconds;b[9]=(byte)((armed?0:1)|(s.Sensors?6:0));b[10]=unchecked((byte)s.Rssi);b[11]=2;
         if(s.Sensors){double wave=Math.Sin(clock.Elapsed.TotalSeconds/20);int[] v=armed?[5020,320,4880,150,4890,165]:[5080,25,0,0,5010,20];for(int i=0;i<6;i++)P16(b,12+2*i,v[i]+(v[i]>0?3*wave:0));P16(b,24,2350+20*wave);P16(b,26,4100-50*wave);}
         return Seal(b);
     }
@@ -192,8 +205,13 @@ public sealed class WidebandSimulator : IAsyncDisposable
         try
         {
             using var limitTime=CancellationTokenSource.CreateLinkedTokenSource(stop.Token);limitTime.CancelAfter(3000);await c.GetStream().ReadExactlyAsync(r,limitTime.Token);
+            if(s.CheckInSeconds>0 && r.AsSpan(0,4).SequenceEqual("AXSL"u8) && r.AsSpan(12).SequenceEqual(token))
+            {
+                byte[] a=new byte[WidebandWire.SleepAnswerSize];"AXSA"u8.CopyTo(a);r.AsSpan(4,4).CopyTo(a.AsSpan(8));lock(gate){P16(a,6,checkIns);P32(a,12,UpMs);checkIns=0;deep=BinaryPrimitives.ReadUInt32BigEndian(r.AsSpan(4));ordered=true;checking=false;}
+                await c.GetStream().WriteAsync(a,limitTime.Token);c.Dispose();return null;
+            }
             if(!r.AsSpan(0,4).SequenceEqual("AX2S"u8) || !r.AsSpan(12).SequenceEqual(token)){c.Dispose();return null;}
-            byte[] hello;lock(gate){Request(r);hello=Hello();}
+            byte[] hello;lock(gate){checking=false;Request(r);hello=Hello();}
             await c.GetStream().WriteAsync(hello,limitTime.Token);return c;
         }
         catch(Exception e) when(e is IOException or OperationCanceledException && !stop.IsCancellationRequested){c.Dispose();lock(gate){client=false;clientLost=Stopwatch.GetTimestamp();}return null;}
@@ -260,13 +278,24 @@ public sealed class WidebandSimulator : IAsyncDisposable
         }
         return 0;
     }
+    /// <summary>False if nobody comes during a check-in.</summary>
+    private async Task<bool> Somebody(){var t=Stopwatch.StartNew();while(!listener.Pending()){if(t.Elapsed.TotalSeconds>s.CheckInSeconds)return false;await Task.Delay(10,stop.Token);}return true;}
+    /// <summary>Not on the network for the ordered time. Afterwards the node has started again.</summary>
+    private async Task DeepSleep()
+    {
+        lock(gate){inDeepSleep=slept=true;armed=half=client=reset=false;queue.Clear();queued=0;reports.Clear();given.Clear();}
+        var own=(IPEndPoint)listener.LocalEndpoint;listener.Stop();var t=Stopwatch.StartNew();
+        while(t.Elapsed.TotalSeconds<deep){lock(gate)if(reset)break;await Task.Delay(20,stop.Token);}
+        listener=new(own);listener.Start(2);lock(gate){inDeepSleep=false;checking=!reset;if(checking)checkIns++;wokeMs=clock.ElapsedMilliseconds;}
+    }
     private async Task Serve()
     {
         try
         {
             while(true)
             {
-                using var c=await Accept();if(c is null)continue;
+                if(checking && !await Somebody()){await DeepSleep();continue;}
+                using var c=await Accept();if(ordered){ordered=false;await DeepSleep();continue;}if(c is null)continue;
                 var stream=c.GetStream();long told=0,held=0,statusTold=0,connected=Stopwatch.GetTimestamp(),moved=connected;
                 try
                 {

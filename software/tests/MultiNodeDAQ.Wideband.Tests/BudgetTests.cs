@@ -10,7 +10,7 @@ static class BudgetTests
 {
     public static async Task Run()
     {
-        Rule();await Task.WhenAll(Five(20,2),Five(7,1),Quick(),Short());
+        Rule();await Task.WhenAll(Five(20,2),Five(7,1),Quick(),Short());await Together(); // alone, because it keeps the processor busy and the others measure data rates
     }
     private static void Rule()
     {
@@ -51,8 +51,8 @@ static class BudgetTests
             T.Check(nodes.All(n=>!n.GetProperty("bands_by_service").GetBoolean()),"all back to reports after the alarm");
         }
         T.Check(highest>4 && highest<=limit && shown<=limit,$"data rate within {limit}: {highest:F1} Mbit/s, shown {shown:F1}");
-        // One report more at the beginning may come first, so the strongest two can take a moment to settle.
-        string path=string.Join(" > ",history.Select(h=>h==""?"none":h));if(most==1)T.Check(path.EndsWith("N2 > N5 > none"),"the strongest one: "+path);else T.Check(history.Contains("N2N4") && (path.EndsWith("N2N5 > none")||path.EndsWith("N2N5 > N5 > none")||path.EndsWith("N2N5 > N2 > none")),"the strongest two: "+path);
+        // One report more at the beginning may come first, so the strongest two can take a moment to settle. At the end, the last alarm of node 2 may be one report older than that of node 4.
+        string path=string.Join(" > ",history.Select(h=>h==""?"none":h));if(most==1)T.Check(path.EndsWith("N2 > N5 > none"),"the strongest one: "+path);else T.Check(history.Contains("N2N4") && (path.EndsWith("N2N5 > none")||path.EndsWith("N2N5 > N5 > none")||path.EndsWith("N2N5 > N2 > none")||path.EndsWith("N2N5 > N4N5 > none")),"the strongest two: "+path);
         var archive=WidebandArchive.Open(dir);T.Check(archive.Problems.Count==0 && archive.Tracks.All(t=>t.Gaps.Count==0),"recording: "+string.Join("; ",archive.Problems));
         foreach(var t in archive.Tracks)
         {
@@ -81,5 +81,12 @@ static class BudgetTests
         long links=s.GetProperty("connections").GetInt64();node.GiveBands(true);await Task.Delay(300);node.Change(new(WidebandMode.DetectorAndBands));await Task.Delay(300);s=StreamTests.Json(node.Snapshot());T.Check(s.GetProperty("connections").GetInt64()==links+1 && !s.GetProperty("bands_by_service").GetBoolean(),"the user takes the bands over without a new connection");
         node.GiveBands(false);node.Change(new(WidebandMode.Samples));node.GiveBands(true);await Task.Delay(300);T.Check(!StreamTests.Json(node.Snapshot()).GetProperty("bands_by_service").GetBoolean(),"never beside another mode");
         node.Change(new(WidebandMode.Standby));await Task.Delay(300);node.GiveBands(true);T.Check(StreamTests.Json(node.Snapshot()).GetProperty("status").GetString()=="standby","never in standby");
+    }
+    /// <summary>The node ends the connection at the moment when the service wants to change it.</summary>
+    private static async Task Together()
+    {
+        var signal=new WidebandSignal("quiet");var sims=Enumerable.Range(0,8).Select(_=>new WidebandSimulator(new("quiet"),signal:signal)).ToArray();foreach(var s in sims)s.Start();var nodes=sims.Select((s,i)=>new WidebandNode(Options("t"+i,s.Port,WidebandMode.DetectorLines)with{RetrySeconds=.02})).ToArray();foreach(var n in nodes)n.Start();await Task.Delay(500);
+        var clock=Stopwatch.StartNew();await Task.WhenAll(sims.Zip(nodes).Select(p=>Task.Run(async()=>{bool give=false;while(clock.Elapsed.TotalSeconds<3){p.First.Disturb("disconnect");for(int i=0;i<40;i++){p.Second.GiveBands(give=!give);Thread.SpinWait(2000);}await Task.Delay(30);}})));
+        foreach(var n in nodes)n.GiveBands(false);await Task.Delay(1500);T.Check(nodes.All(n=>StreamTests.Json(n.Snapshot()).GetProperty("connected").GetBoolean()),"all connected after changes at the end of a connection: "+string.Join(" | ",nodes.Zip(sims).Where(p=>!StreamTests.Json(p.First.Snapshot()).GetProperty("connected").GetBoolean()).Select(p=>{var j=StreamTests.Json(p.First.Snapshot());return j.GetProperty("status")+", "+j.GetProperty("problem")+", connections "+j.GetProperty("connections")+", "+JsonSerializer.Serialize(p.Second.Snapshot());})));await Task.WhenAll(nodes.Select(n=>n.DisposeAsync().AsTask()));await Task.WhenAll(sims.Select(s=>s.DisposeAsync().AsTask()));
     }
 }

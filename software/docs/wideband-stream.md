@@ -45,6 +45,12 @@ To start, stop or change the mode, the client connects again with another reques
 | 24 | 4 | Temperature in 0.01 °C (signed) and humidity in 0.01 % (2 bytes each) |
 | 28 | 4 | CRC-32 |
 
+### Deep sleep
+
+The order has the format of the other requests: `AXSL`, time in s (10 to 86,400), 0, token. The node answers with 16 bytes and closes the connection: `AXSA`, result (1 byte: 0 sleeps now, 1 wrong time, 2 new firmware on trial), 0, number of check-ins since the last order (2 bytes), the time, and its time since the start in ms. Older firmware closes the connection without an answer.
+
+After the ordered time the node starts again and can be reached for 20 s. Its answer to a [search](#finding-nodes) then has bit 3 set. Any request with the right token keeps it awake.
+
 ### Reports after a return
 
 The noise floor has one value for every 64 of 8192 bins. The first block starts at 0 Hz in the motor band, and at bin 2880 in the speed-controller band, whose centre is bin 4096.
@@ -88,6 +94,7 @@ A folder with `manifest.json` and files `NODE-00000.wblog`, `NODE-00001.wblog`, 
 | `settings` | New mode. Channels may change after it, so the search for gaps starts afresh. If the mode is `Standby`, the next samples count from 0 and follow those before it |
 | `time` | After each state record. The steady clock of the PC at its arrival, `stopwatch_ns`, and `clock` for the [common time](#common-time) |
 | `gap` | `source`, `start`, `samples`, `cause` |
+| `asleep`, `check_in`, `awake` | [Deep sleep](#deep-sleep). `asleep` has its `seconds`, `check_in` its `number` and the time of the `next`. `awake` means that something else than the service has woken the node |
 | `old_blocks_left_out` | The bands or samples were added to the reports. The node first sent `blocks` that its FPGA had kept from long before, and the service did not record them |
 | `source` | Once a second while nodes hear a [source](wideband-operation.md#sources-and-their-position), and when it ends (`ended`). Stands in the recording of the node that hears it best. `id`, `began` and `time` (UTC), `motor_hz`, `x_m`, `y_m`, `radius_m` (null without a position), `evenly_strong`, `nodes` (`name`, `level_db` against the strongest, `alarm`) |
 | `segment_end` | Last record of a complete file: number of `records` before it |
@@ -129,11 +136,12 @@ The [local interface](ipc-v1.md) has these further operations:
 
 | Operation | Arguments |
 | --- | --- |
-| `wideband_connect` | `host`, `token_file` (path that the service can read). Optional: `name`, `port`, `mode`, `rate`, `packed`, `centre_hz` (0 for the setting of the node), `mains_hz`. The same name again changes the mode, and then `token_file` is not needed if the address is the same. Mode `Standby` stops, any other mode starts. Position for the sources: `x_m`, `y_m`, `correction_db`. Left out, they stay as they are. Null takes them away |
+| `wideband_connect` | `host`, `token_file` (path that the service can read). Optional: `name`, `port`, `mode`, `rate`, `packed`, `centre_hz` (0 for the setting of the node), `mains_hz`. The same name again changes the mode, and then `token_file` is not needed if the address or the `id` is the same. `id` is the MAC address of the node, which lets the service find it at another address. Without it the service learns it from the first connection. Mode `Standby` stops, any other mode starts. `sleep_seconds` (10 to 86,400, only with `Standby`) sends the node into [deep sleep](#deep-sleep). A later call without it wakes the node at its next check-in. Position for the sources: `x_m`, `y_m`, `correction_db`. Left out, they stay as they are. Null takes them away |
 | `wideband_connect_many` | `nodes`, a list with the arguments of `wideband_connect` for each. Returns `requested` and `problems` (`index`, `name`, `error`). A node with a problem does not stop the others |
 | `wideband_disconnect` | `name` |
 | `wideband_disconnect_many` | `names`. Unknown names are ignored |
-| `wideband_overview` | None. A few values for each node, and the recording. Made for many nodes and frequent calls, about 0.4 kB for each node. `report_time` is the middle of the last report and `alarm_began` that of the first report of the last alarm, both in UTC by the [common time](#common-time) |
+| `wideband_overview` | None. A few values for each node, and the recording. Made for many nodes and frequent calls, about 0.4 kB for each node. `report_time` is the middle of the last report and `alarm_began` that of the first report of the last alarm, both in UTC by the [common time](#common-time). `sleep` is null, or for deep sleep: `asleep` (confirmed by the node), `wanted` (false while the service waits to wake it), `seconds`, `check_ins`, `last_check_in`, `next_check_in` (estimated), `overdue` |
+| `wideband_find` | Optional: `token_files`. Keeps searching for 15 s, so call it repeatedly. Returns `count` and `found`, one entry for each node that has answered in the last 16 s: `id`, `host`, `port`, `name` if the service holds this node, `has_client`, `board`, `detector`, `axes`, `rate`, `version`, `age_seconds`, and `token_file`, the one of the given files that belongs to this node |
 | `wideband_budget` | `automatic` (true or false). Optional: `mbit_per_second` for each Wi-Fi channel (20), `most` nodes of a channel with bands at the same time (2). See [operation](wideband-operation.md#bands-of-the-strongest-nodes-in-an-alarm). `wideband_overview` returns it as `budget`, with the use of each channel. Channel 0 holds nodes that have not told theirs yet. `bands_by_service` marks a node whose bands the service has added |
 | `wideband_sources` | None. `current` and `ended` (the last 20), each with `source` as in the note `source`, `seconds`, `all_nodes` and `path` (time, x, y, radius) |
 | `wideband_status` | Optional: `name`. Full state of this node or of all, up to 400, and of the recording. `wideband_connect` and `wideband_disconnect` return it for their node. `power` holds the last `N1` and its age, or null. `delay_ms` is the delay of the last record above the usual one, `drift_ppm` by how much the clock of the PC runs faster than that of the node |
@@ -142,6 +150,36 @@ The [local interface](ipc-v1.md) has these further operations:
 | `wideband_stop_recording` | None |
 
 **Motor band for analysis:** a client can `subscribe` to the `unit` that `wideband_status` gives for a node. It gets the motor band as ordinary blocks of three axes. Missing axes are zero. The first sample is the index of the ADC divided by 8, or by 12 at 390,625 S/s. The exact rate is in the metadata as `exact_sample_rate_hz`.
+
+## Finding nodes
+
+A PC asks by UDP on port 39062, and every node answers to the port that asked. Nodes never send this by themselves. Numbers are big-endian.
+
+| Question, 24 bytes | Size | Field |
+| ---: | ---: | --- |
+| 0 | 4 | `AXQ1` |
+| 4 | 1 | Bit 0: to one address only, answer at once. Otherwise each node waits up to 0.2 s |
+| 5 | 3 | 0 |
+| 8 | 16 | Random number, new for each round |
+
+| Answer, 80 bytes | Size | Field |
+| ---: | ---: | --- |
+| 0 | 4 | `AXI1` |
+| 4 | 1 | Board: 4 or 5 for W0.4-R4 or R5, 0 simulated |
+| 5 | 1 | Bit 0 has a client, bit 1 FPGA runs, bit 2 detector available, bit 3 awake only for a moment between two deep sleeps |
+| 6 | 2 | Axes, 0 |
+| 8 | 6 | Identity: MAC address of the radio |
+| 14 | 2 | TCP port of the stream |
+| 16 | 4 | ADC rate |
+| 20 | 4 | Time since the start, ms |
+| 24 | 8 | Version of the firmware |
+| 32 | 16 | Random number of the question |
+| 48 | 32 | HMAC-SHA256 of bytes 0 to 47 with the access token as key |
+
+- **For a node in deep sleep** the service asks every 5 s around the expected check-in only.
+- **The service asks** every 5 s while a program calls `wideband_find` or after a connection was made or lost, and every 30 s for a node that has been away for more than a minute. Each round has two questions, because Wi-Fi does not repeat a lost broadcast.
+- **The signature** shows that the answer comes from a node with this token. Only then does the service follow a node to a new address, so nobody gets the token by pretending to be the node. It does not protect against somebody who can read the traffic, because each connection sends the token unencrypted.
+- **Not secret:** anyone on the network can ask, and learns what the table shows.
 
 ## Limits inside the service
 

@@ -29,8 +29,10 @@ public enum WidebandMode { DetectorAndSamples, Samples, DetectorAndBands, Bands,
 public enum WidebandRate { Automatic, Full, Half }
 /// <summary>What a client asks for. Centre 0 leaves the centre of the speed-controller band to the node.</summary>
 public sealed record WidebandRequest(WidebandMode Mode=WidebandMode.DetectorAndSamples,WidebandRate Rate=WidebandRate.Automatic,
-    bool Packed=true,int CentreHz=0,int MainsHz=60,int QueueLimit=888)
+    bool Packed=true,int CentreHz=0,int MainsHz=60,int QueueLimit=888,int SleepSeconds=0)
 {
+    /// <summary>Limits of SleepSeconds. Above 0 and with the mode Standby, the node goes into deep sleep and checks in at this interval.</summary>
+    public const int LeastSleep=10,MostSleep=86_400;
     public bool Detects=>Mode is not (WidebandMode.Samples or WidebandMode.Bands or WidebandMode.Standby);
     public bool AllSamples=>Mode is WidebandMode.Samples or WidebandMode.DetectorAndSamples;
     /// <summary>Usual data rate in Mbit/s, for strong signals at 250 kS/s.</summary>
@@ -60,6 +62,7 @@ public sealed record WidebandRequest(WidebandMode Mode=WidebandMode.DetectorAndS
     public void Check()
     {
         Wire.Check(Enum.IsDefined(Mode) && Enum.IsDefined(Rate),"wideband mode");
+        Wire.Check(SleepSeconds==0 || SleepSeconds is >=LeastSleep and <=MostSleep && Mode==WidebandMode.Standby,"deep sleep of 10 to 86400 s, only with the mode Standby");
         Wire.Check(CentreHz is 0 or >=10 and <=195_000 && MainsHz is 50 or 60,"centre 0 (of the node) or 10 to 195000 Hz, mains 50 or 60 Hz");
         Wire.Check(QueueLimit==0 || QueueLimit is >=16 and <=888,"queue limit");
     }
@@ -81,6 +84,18 @@ public static class WidebandWire
         r.Check();Wire.Check(token.Length==TokenSize,"access token must have 32 characters");
         byte[] b=new byte[RequestSize];"AX2S"u8.CopyTo(b);BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(4),(uint)r.QueueLimit|(r.Mode==WidebandMode.Standby?0x10000u:0)|(status?0x20000u:0));
         BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(8),r.Options);token.CopyTo(b.AsSpan(12));return b;
+    }
+    public const int SleepAnswerSize=16;
+    /// <summary>Order for deep sleep: the node sleeps for this time, can be reached for a moment, and sleeps again.</summary>
+    public static byte[] SleepOrder(int seconds,ReadOnlySpan<byte> token)
+    {
+        Wire.Check(seconds is >=WidebandRequest.LeastSleep and <=WidebandRequest.MostSleep && token.Length==TokenSize,"deep sleep of 10 to 86400 s, token of 32 characters");
+        byte[] b=new byte[RequestSize];"AXSL"u8.CopyTo(b);BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(4),(uint)seconds);token.CopyTo(b.AsSpan(12));return b;
+    }
+    /// <summary>Empty if the node goes to sleep, otherwise why not.</summary>
+    public static string ParseSleepAnswer(ReadOnlySpan<byte> b)
+    {
+        Wire.Check(b.Length==SleepAnswerSize && b[..4].SequenceEqual("AXSA"u8),"not an answer to an order for deep sleep");return b[4] switch{0=>"",1=>"the node does not accept this time",2=>"new firmware of the node is on trial",_=>"the node does not go to sleep"};
     }
     public static WidebandHello ParseHello(ReadOnlySpan<byte> b)
     {

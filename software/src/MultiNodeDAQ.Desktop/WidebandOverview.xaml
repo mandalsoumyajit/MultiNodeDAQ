@@ -15,6 +15,7 @@
 <Button x:Name="ConnectMany" Content="Connect all" Click="Connect" ToolTip="Connecting leaves the nodes in standby"/>
 <TextBlock Text="Mode" VerticalAlignment="Center"/><ComboBox x:Name="ManyMode" MinWidth="200" SelectionChanged="ModeChanged" ToolTip="What these nodes send after Start"/>
 <Button x:Name="StartMany" Content="Start all" Click="Start" ToolTip="Connects where needed, then measures in the chosen mode"/><Button x:Name="StopMany" Content="Stop all" Click="Stop" ToolTip="Back to standby. The nodes save power and detect nothing"/>
+<Button x:Name="SleepMany" Content="Sleep all…" Click="Sleep" ToolTip="Deep sleep with the Wi-Fi off. The nodes cannot be reached until they check in. Start and Wake take effect at the next check-in"/><Button x:Name="WakeMany" Content="Wake all" Click="Wake" Visibility="Collapsed" ToolTip="Back to standby at the next check-in"/>
 <Button x:Name="DisconnectMany" Content="Disconnect all" Click="Disconnect"/><Button x:Name="RemoveMany" Content="Remove from the list…" Click="Remove" Visibility="Collapsed" ToolTip="Forgets the selected nodes and their access tokens"/><Button x:Name="ClearSelection" Content="Clear selection" Click="Clear" Visibility="Collapsed"/>
 <TextBlock x:Name="Cost" VerticalAlignment="Center" Foreground="#5D6B7E"/>
 </WrapPanel>

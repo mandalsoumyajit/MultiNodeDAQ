@@ -19,11 +19,17 @@ The simulated node has a made-up signal with five lines. After 20 s its link sta
 ## Connect a node
 
 1. Press **Start local service** if the service is not running.
-2. Open the tab **Wideband node** and press **Node…**. Enter a name, the address and the file with the access token of the node.
+2. Open the tab **Wideband node**. Nodes on the network appear by themselves in a blue bar. Press **Add…**, choose the file with the access token, and press **Add 1 node**. This also connects the node.
+   If the node does not appear, press **Node…** and enter a name, its address and the token file.
 3. Press **Connect**. The node stays in **Standby**: it saves power, sends a status every 10 s, and **detects nothing**.
 4. Choose the mode and press **Start**. To change the mode while it runs, choose another one and press **Apply**.
 5. **Stop** returns the node to Standby. The connection stays, and a recording goes on without samples.
 
+![Dialog with two new nodes, their names, identities, addresses and tokens](wideband-found.png)
+
+- **Several new nodes:** choose all token files at once. The program finds out which one belongs to which node.
+- **Identity:** a node is recognized by the MAC address of its radio. It keeps its name, position and settings when the router gives it another address. In the tests the service found it again after 3 to 5 s.
+- **Not found?** Some networks do not pass on questions to all devices, for example guest networks, and a node in another network is not asked at all. Firmware without this function does not answer either. Then the address must be entered, and everything else works as usual.
 - The app copies the token into `%LOCALAPPDATA%\MultiNodeDAQ\tokens`. It never appears in the window, in messages or in recordings. The copy is not encrypted.
 - A node accepts one client. While the app is connected, no other program can connect.
 - The number of nodes has no fixed limit, but all nodes of a Wi-Fi channel share its data rate. See [several nodes](#several-nodes).
@@ -43,6 +49,21 @@ The simulated node has a made-up signal with five lines. After 20 s its link sta
 - **Automatic rate:** the node changes to half the sample rate when its queue is a quarter full, and back later. Reports and bands keep their full rate.
 - **Centre:** middle of the speed-controller band. 0 uses the setting of the node. The node rounds it to steps of 244 Hz (three axes) or 381 Hz (one axis). A new centre restarts the detector.
 
+## Deep sleep
+
+For long waits, **Sleep…** switches off everything in the node except a timer, also its Wi-Fi. Choose how often it checks in: every minute, 5 or 15 minutes, hour or 6 hours. The node must have firmware with deep sleep. The window is tested with simulated nodes, the service also with a real node without an FPGA. The data stream after waking is not tested with a real node yet.
+
+![Link line of a sleeping node with the time of its next check-in](wideband-sleep.png)
+
+*Simulated node, with an interval of 10 s for the test.*
+
+- **Nobody can wake the node from outside.** At each check-in it joins the Wi-Fi and can be reached for 20 s. If nobody wants anything, it sleeps again.
+- **Start and Wake wait for the next check-in.** The link line says when this is. **Wake** returns the node to Standby. **Sleep…** with the same interval takes a waiting Start back.
+- **The app does not wake it by accident:** it only listens for the check-ins. Saving a new position does not wake it either.
+- **A sleeping node is not lost.** It is shown in grey. Only if it is late by more than 10 minutes, or by its interval if that is shorter, plus 90 s, the link line turns red. Without an access point it tries again after its interval, but after 10 minutes at the latest.
+- **A reset or a new battery** ends the sleep. The app notices this at the next answer of the node and keeps it in Standby.
+- **After a restart of the service** nothing is known about the sleep. **Connect** then waits for the node and wakes it at its check-in. To let it sleep on, leave it disconnected.
+
 ## Several nodes
 
 **All nodes** shows a list instead of the plots. With more than one saved node the tab starts with it.
@@ -52,7 +73,7 @@ The simulated node has a made-up signal with five lines. After 20 s its link sta
 *Simulated nodes.*
 
 - **Order:** nodes with an alarm, also until 10 s after it, then nodes without a connection, then the rest by name.
-- **Connect, Start, Stop, Disconnect** apply to all nodes, or to the selected ones. The buttons say which. A node with a problem does not hold up the others.
+- **Connect, Start, Stop, Sleep, Wake, Disconnect** apply to all nodes, or to the selected ones. The buttons say which. **Stop** leaves sleeping nodes alone, **Start** wakes them at their check-in. A node with a problem does not hold up the others.
 - **Start** uses the mode next to it, for each of these nodes. The preset is **Detector only, all reports**. The text beside the buttons estimates the data rate and warns if it is too much for one Wi-Fi channel.
 - **In an alarm, add the bands of the strongest nodes** (off at first): see [below](#bands-of-the-strongest-nodes-in-an-alarm).
 - **Double-click** or Enter opens the plots of a node. **One node** does the same for the last one.
@@ -129,6 +150,7 @@ If neighbouring nodes hear the same source, the list shows it once, with a numbe
 | Back within 10 s | The stream goes on. What did not fit into the queue is a gap. The reports of the outage follow, if the firmware of the node keeps them. Otherwise they are lost and counted |
 | Longer than 10 s | The node starts a new stream. The break is marked |
 
+- **"Another node has the address":** the router has given the address of this node to another one. The service does not use it and goes on as soon as the right node answers somewhere.
 - **"The node refused":** wrong access token, or the FPGA is not running.
 - **"Does not start the stream":** another client may be connected. A client that has gone silent makes room after 2.5 s.
 - In the mode with bands on alarm, pauses between alarms are intended and do not count as gaps.
