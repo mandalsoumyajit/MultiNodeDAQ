@@ -20,10 +20,11 @@ public sealed class WidebandView
     private WidebandState? state;
     private double rate;
     private int axes;
+    private double fullScale=WidebandWire.FullScale;
     private WidebandMode? mode;
     private ulong newest,lastReport;
     private double origin=double.NaN,lastTime;  // time of sample 0, from the report that came fastest
-    public void Begin(double sampleRate,int axisCount){lock(gate){if(sampleRate!=rate||axisCount!=axes)Clear();rate=sampleRate;axes=axisCount;}}
+    public void Begin(double sampleRate,int axisCount,double fullScaleVolts=WidebandWire.FullScale){lock(gate){if(sampleRate!=rate||axisCount!=axes)Clear();rate=sampleRate;axes=axisCount;fullScale=fullScaleVolts;}}
     public void Clear(){lock(gate){foreach(var k in kept)k.Clear();report=detailed=null;newest=0;}}
     public void Load(IEnumerable<(double Time,double Score,bool Alarm)> s,IEnumerable<(double Time,int Queued,bool Half)> q)
     {lock(gate){scores.Clear();queues.Clear();foreach(var x in s)scores.Enqueue(x);foreach(var x in q)queues.Enqueue(x);}}
@@ -34,7 +35,7 @@ public sealed class WidebandView
         {
             if(value is WidebandNote n)
             {
-                if(n.Details.TryGetProperty("hello",out var h) && h.ValueKind==System.Text.Json.JsonValueKind.Object)Begin(h.GetProperty("rate").GetDouble(),h.GetProperty("axes").GetInt32());
+                if(n.Details.TryGetProperty("hello",out var h) && h.ValueKind==System.Text.Json.JsonValueKind.Object)Begin(h.GetProperty("rate").GetDouble(),h.GetProperty("axes").GetInt32(),WidebandWire.FullScaleOf(h));
                 if(n.Details.TryGetProperty("request",out var q) && Enum.TryParse<WidebandMode>(q.GetProperty("mode").GetString(),out var m))mode=m;
                 if(n.Event=="settings"){Clear();origin=double.NaN;}return;
             }
@@ -72,7 +73,7 @@ public sealed class WidebandView
             bool bands=kept.Any(k=>k.Count>0 && k[^1].Block.Band!=0),any=kept.Any(k=>k.Count>0);axis=Math.Min(axis,Math.Max(0,axes-1));
             return new
             {
-                available=any||report is not null||state is not null,rate,axes,content=!any?"none":bands?"bands":"samples",axis,
+                available=any||report is not null||state is not null,rate,axes,full_scale_volts=fullScale,content=!any?"none":bands?"bands":"samples",axis,
                 wave=any?Wave(seconds,bands,bins):null,spectra=Spectra(axis,bands,any,spectrum=="full"),
                 report=report is {} r?new{alarm=r.Alarm,number=r.Number,score=r.Score,control=r.Control,motor_hz=r.MotorHz,mains_hz=r.MainsHz,compute_ms=r.ComputeMs,missed=r.Missed,lines=r.Lines.Sum(l=>l.Length),centre_hz=WidebandWire.Centre(r.Band,rate)}:null,
                 history=new

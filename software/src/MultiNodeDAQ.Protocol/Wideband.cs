@@ -23,7 +23,8 @@ public sealed record WidebandLine(double Hz,double Surprise,double[] LevelDb,dou
 /// <summary>Detector report. Lines and Floor hold the motor band, then the speed band. Floor is in dB, by axis and block.</summary>
 public sealed record WidebandReport(bool Alarm,uint Number,ulong First,ulong Tick,int Band,int Step,int Axes,double Score,double Control,
     double MotorHz,double MainsHz,double ComputeMs,int Missed,WidebandLine[][] Lines,double[][][] Floor,byte[] Raw);
-public sealed record WidebandHello(uint Rate,int BlockSamples,int Axes,int QueueLimit,bool Detector,bool Spectra);
+/// <param name="FullScale">Input voltage of the highest ADC code, in volts.</param>
+public sealed record WidebandHello(uint Rate,int BlockSamples,int Axes,int QueueLimit,bool Detector,bool Spectra,double FullScale=WidebandWire.FullScale);
 
 public enum WidebandMode { DetectorAndSamples, Samples, DetectorAndBands, Bands, DetectorBandsOnAlarm, DetectorLines, DetectorBrief, Standby }
 public enum WidebandRate { Automatic, Full, Half }
@@ -73,7 +74,9 @@ public static class WidebandWire
     public const int Port=39062,BlockHeader=36,MaxPayload=6144,RequestSize=44,HelloSize=16,StateSize=46,ReportHeader=40,StatusSize=32,TokenSize=32,MaxReport=4096;
     /// <summary>The noise floor of the speed band starts at this bin of 8192. That of the motor band starts at 0.</summary>
     public const int SpeedFloorBin=2880;
-    public const double TickHz=48e6,VoltsPerCode=2.5/8388608;
+    public const double TickHz=48e6,FullScale=2.5,WideFullScale=4.096;
+    /// <summary>Full scale from the description of a node. Recordings from before this field all have 2.5 V.</summary>
+    public static double FullScaleOf(System.Text.Json.JsonElement hello)=>hello.TryGetProperty("full_scale_volts",out var v) && v.ValueKind==System.Text.Json.JsonValueKind.Number && v.GetDouble() is >0 and <1000 and var volts?volts:FullScale;
     private static uint U16(ReadOnlySpan<byte> b,int p)=>BinaryPrimitives.ReadUInt16BigEndian(b[p..]);
     private static uint U32(ReadOnlySpan<byte> b,int p)=>BinaryPrimitives.ReadUInt32BigEndian(b[p..]);
     private static ulong U48(ReadOnlySpan<byte> b,int p)=>(ulong)U16(b,p)<<32|U32(b,p+2);
@@ -100,7 +103,7 @@ public static class WidebandWire
     public static WidebandHello ParseHello(ReadOnlySpan<byte> b)
     {
         Wire.Check(b.Length==HelloSize && b[..4].SequenceEqual("AX2H"u8) && b[11]==2,"not a wideband node with stream format 2");
-        var h=new WidebandHello(U32(b,4),(int)U16(b,8),b[10],(int)U16(b,12),b[14]!=0,b[15]!=0);
+        var h=new WidebandHello(U32(b,4),(int)U16(b,8),b[10],(int)U16(b,12),b[14]!=0,(b[15]&1)!=0,(b[15]&2)!=0?WideFullScale:FullScale);
         Wire.Check(h.Rate is >=1000 and <=1_000_000 && h.BlockSamples==2048 && h.Axes is >=1 and <=4,"hello fields");return h;
     }
     /// <summary>Length of the record that starts here, or 0 if more bytes are needed to tell.</summary>

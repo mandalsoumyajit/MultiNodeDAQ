@@ -14,7 +14,14 @@ static class FormatTests
             string root=Path.Combine(T.Reference,"fixtures");using var doc=JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root,"expected.json")));var expected=doc.RootElement;
             Records(expected.GetProperty("records"),File.ReadAllBytes(Path.Combine(root,"records.bin")),File.ReadAllBytes(Path.Combine(root,"samples.bin")));Gaps(expected.GetProperty("ledgers"));
         }
-        Packing();Causes();Bands();Requests();Transform();
+        Packing();Causes();Bands();Requests();Transform();FullScale();
+    }
+    private static void FullScale()
+    {
+        byte[] b=new byte[16];"AX2H"u8.CopyTo(b);BinaryPrimitives.WriteUInt32BigEndian(b.AsSpan(4),250_000);b[8]=8;b[10]=3;b[11]=2;b[14]=1;
+        foreach(var (flags,spectra,volts) in new[]{(0,false,2.5),(1,true,2.5),(2,false,4.096),(3,true,4.096)}){b[15]=(byte)flags;var h=WidebandWire.ParseHello(b);T.Check(h.Spectra==spectra && h.FullScale==volts && h.Detector,$"spectra and full scale from {flags}");}
+        double Of(string json){using var d=JsonDocument.Parse(json);return WidebandWire.FullScaleOf(d.RootElement);}
+        T.Check(Of("{\"rate\":250000}")==2.5 && Of("{\"full_scale_volts\":4.096}")==4.096 && Of("{\"full_scale_volts\":null}")==2.5 && Of("{\"full_scale_volts\":-1}")==2.5,"full scale of old and new recordings");
     }
     private static WidebandBlock Block(int source,uint sequence,ulong first,int[] x,int starts=1,int faults=0,uint lost=0,int step=1,ulong? tick=null)
     {

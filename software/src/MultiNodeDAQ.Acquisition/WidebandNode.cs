@@ -150,7 +150,7 @@ public sealed class WidebandNode : IAsyncDisposable
         }
     }
     private object Context()=>new{node=options.Name,id=options.Id,host=options.Host,port=options.Port,request=Describe(Effective),bands_by_service=extra,
-        hello=hello is null?null:new{rate=hello.Rate,axes=hello.Axes,queue_limit=hello.QueueLimit,detector=hello.Detector,spectra=hello.Spectra},connected,session=Session.ToString("N")};
+        hello=hello is null?null:new{rate=hello.Rate,axes=hello.Axes,queue_limit=hello.QueueLimit,detector=hello.Detector,spectra=hello.Spectra,full_scale_volts=hello.FullScale},connected,session=Session.ToString("N")};
     public static object Describe(WidebandRequest r)=>new{mode=r.Mode.ToString(),rate=r.Rate.ToString(),packed=r.Packed,centre_hz=r.CentreHz,mains_hz=r.MainsHz,queue_limit=r.QueueLimit,options=r.Options,sleep_seconds=r.SleepSeconds};
     private static double Seconds(long stopwatch)=>stopwatch/(double)Stopwatch.Frequency;
     /// <summary>UTC for a time of the steady PC clock.</summary>
@@ -346,7 +346,7 @@ public sealed class WidebandNode : IAsyncDisposable
             return new
             {
                 name=options.Name,id=options.Id,host=options.Host,port=options.Port,status,problem,connected,session=Session.ToString("N"),unit=WidebandBands.UnitOf(options.Name),request=Describe(options.Request),bands_by_service=extra,
-                rate=hello?.Rate,axes=hello?.Axes,detector=hello?.Detector,spectra=hello?.Spectra,
+                rate=hello?.Rate,axes=hello?.Axes,detector=hello?.Detector,spectra=hello?.Spectra,full_scale_volts=hello?.FullScale,
                 mbit_per_second=Mbit(now),age_seconds=lastRecord==0?(double?)null:Stopwatch.GetElapsedTime(lastRecord,now).TotalSeconds,
                 sleep=Sleep(),delay_ms=connected?delay*1000:null,drift_ppm=time.DriftPpm,connections=connects,lost_connections=losses,damaged_records=damaged,records,bytes,longest_silence_seconds=longestSilence,longest_processing_seconds=longestWork,
                 gaps=gapCount[worst],missing_samples=missing[worst],received_samples=good.Max(),unexplained_gaps=unexplained,

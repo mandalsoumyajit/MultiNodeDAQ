@@ -13,6 +13,8 @@ public sealed class WidebandTrack
     public required string Node {get;init;}
     public uint Rate {get;internal set;}
     public int Axes {get;internal set;}
+    /// <summary>Input voltage of the highest ADC code, in volts.</summary>
+    public double FullScale {get;internal set;}=WidebandWire.FullScale;
     public double Seconds {get;internal set;}
     public ulong Blocks {get;internal set;}
     public ulong Reports {get;internal set;}
@@ -139,7 +141,7 @@ public sealed class WidebandArchive
                             case WidebandNote n:
                                 clock.Follow(n);
                                 if(n.Event=="time" && n.Details.TryGetProperty("clock",out var k) && k.ValueKind==JsonValueKind.Object){double pc=k.GetProperty("pc").GetDouble();time.Add(k.GetProperty("node").GetDouble(),pc);track.Clock.Add((pc,k.GetProperty("utc").GetDateTimeOffset()));}
-                                if(n.Details.TryGetProperty("hello",out var h) && h.ValueKind==JsonValueKind.Object){track!.Rate=Metadata.Number(h,"rate");track.Axes=(int)Metadata.Number(h,"axes");clock.Rate=track.Rate;}
+                                if(n.Details.TryGetProperty("hello",out var h) && h.ValueKind==JsonValueKind.Object){track!.Rate=Metadata.Number(h,"rate");track.Axes=(int)Metadata.Number(h,"axes");track.FullScale=WidebandWire.FullScaleOf(h);clock.Rate=track.Rate;}
                                 if(n.Event=="settings")ledger=new();if(n.Event=="recording_started" && track!.Events.Count==0){using var j=JsonDocument.Parse(n.Raw.AsMemory(8,n.Raw.Length-12));if(j.RootElement.TryGetProperty("utc",out var utc))track.Started=utc.GetDateTimeOffset();}
                                 if(n.Event=="segment_end"){ended=true;Wire.Check(n.Details.GetProperty("records").GetInt64()==count-1,"number of records");}
                                 else if(n.Event is not ("time" or "segment") && track!.Events.Count<10_000)track.Events.Add((clock.Position,n.Event+(n.Event is "gap" or "disconnected"?" "+n.Details.GetRawText():"")));

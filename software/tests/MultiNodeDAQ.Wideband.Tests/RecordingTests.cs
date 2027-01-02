@@ -34,7 +34,7 @@ static class RecordingTests
         var faults=new WidebandFault[]{new(20,"drop"),new(35,"disconnect"),new(50,"skip"),new(65,"damage"),new(80,"adc"),new(110,"reload")};
         foreach(var mode in new[]{WidebandMode.DetectorAndSamples,WidebandMode.DetectorAndBands})
         {
-            string dir=Fresh("complete-"+mode);await using var sim=new WidebandSimulator(new(Groups:200,Faults:faults),signal:signal);sim.Start();
+            string dir=Fresh("complete-"+mode);await using var sim=new WidebandSimulator(new(Groups:200,Faults:faults,WideInput:mode==WidebandMode.DetectorAndBands),signal:signal);sim.Start();
             var node=StreamTests.Connect(sim.Port,new(mode));using var sent=new MemoryStream();
             var recording=new WidebandRecording(new(dir,SegmentBytes:400_000));var w=recording.Add("test");
             node.Attach(i=>{if(i.Value is not WidebandNote)sent.Write(i.Raw);},"test");node.Attach(i=>w.Offer(i.Raw),"recording_started");node.Start();
@@ -42,6 +42,7 @@ static class RecordingTests
             byte[] want=sent.ToArray();T.Check(want.Length>1_000_000 && Sent(dir).AsSpan().SequenceEqual(want),mode+": the files hold the bytes that were sent");
             var archive=WidebandArchive.Open(dir);var t=archive.Tracks.Single();
             T.Check(archive.Problems.Count==0 && archive.Intact,mode+": complete: "+string.Join("; ",archive.Problems));T.Check(Directory.GetFiles(dir,"*.wblog").Length>2,"several files");
+            T.Check(t.FullScale==(mode==WidebandMode.DetectorAndBands?4.096:2.5) && status.GetProperty("full_scale_volts").GetDouble()==t.FullScale,$"{mode}: full scale {t.FullScale} V live and in the file");
             int worst=Enumerable.Range(0,12).Max(i=>t.Gaps.Count(g=>g.Source==i));
             T.Check(status.GetProperty("gaps").GetInt64()==worst && worst>=4,$"{mode}: gaps live {status.GetProperty("gaps")} and in the file {worst}");
             T.Check(status.GetProperty("missing_samples").GetUInt64()==t.Missing.Max(),mode+": missing samples live and in the file");

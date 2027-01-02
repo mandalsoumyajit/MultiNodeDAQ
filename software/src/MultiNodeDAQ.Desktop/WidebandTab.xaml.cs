@@ -324,7 +324,7 @@ public partial class WidebandTab : UserControl
     /// <summary>Draws a view. The same for live data and recordings.</summary>
     public void Show(JsonElement reply)
     {
-        var v=reply.GetProperty("view");bool volts=Units.SelectedIndex==1;double scale=volts?WidebandWire.VoltsPerCode*1e6:1,shift=20*Math.Log10(scale);string unit=volts?"µV":"codes",level=volts?"dB re 1 µV":"dB re 1 code";string axis="XYZ"[Math.Max(0,Axis.SelectedIndex)].ToString();
+        var v=reply.GetProperty("view");bool volts=Units.SelectedIndex==1;double scale=volts?WidebandWire.FullScaleOf(v)/8388608*1e6:1,shift=20*Math.Log10(scale);string unit=volts?"µV":"codes",level=volts?"dB re 1 µV":"dB re 1 code";string axis="XYZ"[Math.Max(0,Axis.SelectedIndex)].ToString();
         var w=v.GetProperty("wave");
         if(w.ValueKind!=JsonValueKind.Object)Wave.Data=new("a) Samples",Time(1),unit,-Seconds*1000,0,[],Lanes:true,Empty:"This mode sends no samples, or none have arrived yet.");
         else
@@ -400,7 +400,7 @@ public partial class WidebandTab : UserControl
                 double at=Math.Min(position,t.Seconds),seconds=Seconds;int axis=Axis.SelectedIndex;string wanted=Wanted;
                 var reply=await Task.Run(()=>
                 {
-                    var view=new WidebandView();view.Begin(t.Rate,t.Axes);ulong shown=0;foreach(var (_,x) in a.Read(t,at-WidebandView.KeepSeconds,at)){if(x is WidebandReport early&&t.Ahead.Any(y=>y.Report.First==early.First))continue;if(x is WidebandReport r)shown=r.First;view.Add(x,double.NaN);}
+                    var view=new WidebandView();view.Begin(t.Rate,t.Axes,t.FullScale);ulong shown=0;foreach(var (_,x) in a.Read(t,at-WidebandView.KeepSeconds,at)){if(x is WidebandReport early&&t.Ahead.Any(y=>y.Report.First==early.First))continue;if(x is WidebandReport r)shown=r.First;view.Add(x,double.NaN);}
                     // After an outage the reports arrive before the samples. Each is shown at its own time.
                     if(t.Ahead.LastOrDefault(y=>y.Position<=at&&y.Position>at-WidebandView.KeepSeconds).Report is {} late&&late.First>shown)view.Add(late,double.NaN);
                     view.Load(t.Scores.Where(s=>s.Time>=at-WidebandView.HistorySeconds&&s.Time<=at),t.Queue.Where(s=>s.Time>=at-WidebandView.HistorySeconds&&s.Time<=at));return JsonSerializer.SerializeToElement(new{view=view.Snapshot(seconds,axis,wanted,at)});

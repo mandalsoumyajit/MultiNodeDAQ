@@ -21,7 +21,7 @@ static class WidebandTabTests
     public static void Run(string root,Action<bool,string> check)
     {
         string settings=Path.Combine(root,"wideband-settings"),secret=new('w',64),given=Path.Combine(root,"given-token.txt");Directory.CreateDirectory(settings);File.WriteAllText(given,WidebandSimulator.TestToken+"\n");
-        var signal=new WidebandSignal();var sim=new WidebandSimulator(new(AlarmFrom:2.6),signal:signal);sim.Start();
+        var signal=new WidebandSignal();var sim=new WidebandSimulator(new(AlarmFrom:2.6,WideInput:true),signal:signal);sim.Start();
         var receiver=new Receiver(new(Port:0));receiver.Start();var service=new LocalApi(receiver,secret,0,()=>receiver.Recording.Snapshot());service.Start(); // before the window's context is set, or its tasks would need the window to go on
         SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext());
         Environment.SetEnvironmentVariable("MULTINODEDAQ_IPC_TOKEN",secret);Environment.SetEnvironmentVariable("MULTINODEDAQ_IPC_PORT",service.Port.ToString());
@@ -51,7 +51,7 @@ static class WidebandTabTests
         check(Text("AlarmText")=="ALARM" && Text("Details").Contains("Recording 00:00"),"alarm and recording shown: "+Text("Details"));check((string)Get<Button>("RecordButton").Content=="Stop recording" && !On("StartButton") && On("StopButton"),"buttons follow the state");
         int[] Shown()=>[Plot("Wave")?.Series.Length??0,Plot("Motor")?.Marks?.Length??0,Plot("Speed")?.Marks?.Length??0,Plot("Score")?.Series.FirstOrDefault()?.X.Length??0];bool Full()=>Shown() is [3,3,2,>5];
         Until(Full);check(Full(),"plots hold samples, spectra and reports: "+string.Join(" ",Shown()));
-        Get<ComboBox>("Units").SelectedIndex=1;double Micro()=>Plot("Motor")!.Marks!.Select(m=>m.Y).DefaultIfEmpty().Max();bool Right()=>Math.Abs(Micro()-20*Math.Log10(4000*2.5/8388608*1e6))<.1;Until(Right);double micro=Micro();check(Right(),$"level in µV: {micro:F2} dB");Picture("wideband-live");Get<ComboBox>("Units").SelectedIndex=0;
+        Get<ComboBox>("Units").SelectedIndex=1;double Micro()=>Plot("Motor")!.Marks!.Select(m=>m.Y).DefaultIfEmpty().Max();bool Right()=>Math.Abs(Micro()-20*Math.Log10(4000*4.096/8388608*1e6))<.1;Until(Right);double micro=Micro();check(Right(),$"level in µV: {micro:F2} dB");Picture("wideband-live");Get<ComboBox>("Units").SelectedIndex=0;
         Get<ComboBox>("Span").SelectedIndex=4;Get<ComboBox>("Spectrum").SelectedIndex=1;sim.Disturb("skip",12288);Until(()=>Plot("Wave")?.Gaps?.Length==1 && Text("Link").Contains("1 gap"));Follow(.5);check(Plot("Wave")!.Gaps!.Length==1 && Text("Link").Contains("1 gap") && Text("Link").Contains("skipped by the FPGA"),"gap shown: "+Text("Link"));check(Get<WidebandPlot>("Speed").Visibility==Visibility.Collapsed && Plot("Motor")!.XMax==125,"all frequencies");Picture("wideband-gap");
         Get<ComboBox>("Mode").SelectedIndex=2;Get<ComboBox>("Spectrum").SelectedIndex=0;Get<ComboBox>("Axis").SelectedIndex=1;check(On("StartButton") && (string)Get<Button>("StartButton").Content=="Apply" && !Get<ComboBox>("Rate").IsEnabled,"a changed mode can be applied");Pump(tab.StartAsync());Follow(1.5);check(Plot("Wave")!.Title.Contains("Motor band") && Plot("Speed")!.Series.Length==2,"bands shown");Picture("wideband-bands");
         string python=Path.GetFullPath(".venv/Scripts/python.exe");

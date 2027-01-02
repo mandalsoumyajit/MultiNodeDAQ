@@ -23,7 +23,7 @@ public sealed record WidebandFault(double At,string Kind,double Value=0)
 /// <param name="Sources">What the reports tell instead of the lines in the samples. A line that is too weak is left out, and the alarm needs six clear ones.</param>
 /// <param name="CheckInSeconds">How long the node can be reached between two deep sleeps. 0 for a node with older firmware, which has no deep sleep.</param>
 /// <param name="Groups">If above 0, sends this many groups of blocks as fast as the client reads, always in the same way, and ends.</param>
-public sealed record WidebandScenario(string Kind="tones",uint Rate=250_000,int Axes=3,double Speed=1,bool Detector=true,bool Spectra=true,int Groups=0,double GraceSeconds=10,int Seed=1,double AlarmFrom=0,double AlarmTo=double.PositiveInfinity,WidebandFault[]? Faults=null,bool Standby=true,int StatusSeconds=10,bool Sensors=true,int Rssi=-20,double ClockPpm=0,double JitterMs=0,int Channel=11,Func<double,double>? Gain=null,WidebandSource[]? Sources=null,double CheckInSeconds=20);
+public sealed record WidebandScenario(string Kind="tones",uint Rate=250_000,int Axes=3,double Speed=1,bool Detector=true,bool Spectra=true,int Groups=0,double GraceSeconds=10,int Seed=1,double AlarmFrom=0,double AlarmTo=double.PositiveInfinity,WidebandFault[]? Faults=null,bool Standby=true,int StatusSeconds=10,bool Sensors=true,int Rssi=-20,double ClockPpm=0,double JitterMs=0,int Channel=11,Func<double,double>? Gain=null,WidebandSource[]? Sources=null,double CheckInSeconds=20,bool WideInput=false);
 
 /// <summary>Stands in for the gateway of a wideband node. Follows the queue, half rate, detector and
 /// reconnection rules of the real node, without the radio and the FPGA. Reports are made up from the known lines.</summary>
@@ -198,7 +198,7 @@ public sealed class WidebandSimulator : IAsyncDisposable
         half=(options&255)==2 || half && (options&255)==0;links++;client=true;
     }
     private byte[] Hello()
-    {byte[] h=new byte[16];"AX2H"u8.CopyTo(h);P32(h,4,s.Rate);P16(h,8,2048);h[10]=(byte)s.Axes;h[11]=2;P16(h,12,standby?0:limit);h[14]=(byte)(s.Detector?1:0);h[15]=(byte)(s.Detector&&s.Spectra?1:0);return h;}
+    {byte[] h=new byte[16];"AX2H"u8.CopyTo(h);P32(h,4,s.Rate);P16(h,8,2048);h[10]=(byte)s.Axes;h[11]=2;P16(h,12,standby?0:limit);h[14]=(byte)(s.Detector?1:0);h[15]=(byte)((s.Detector&&s.Spectra?1:0)|(s.WideInput?2:0));return h;}
     private async Task<TcpClient?> Accept()
     {
         var c=await listener.AcceptTcpClientAsync(stop.Token);c.NoDelay=true;c.SendBufferSize=48*1024;byte[] r=new byte[44];

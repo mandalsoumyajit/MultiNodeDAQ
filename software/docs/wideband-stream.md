@@ -30,6 +30,8 @@ The word at offset 4 of the request holds the queue limit in its lower 16 bits a
 | 16 | Standby: no stream, the node saves power. The answer then has 0 as its queue limit. Older firmware ignores the wish, gives another limit and starts a stream |
 | 17 | `N1` records also beside a stream. The service sets this only after the node has confirmed standby once |
 
+The last byte of the answer has two flags. Bit 0: the node has the spectra for its detector. Bit 1: the highest code of its ADCs means 4.096 V at the input instead of 2.5 V.
+
 To start, stop or change the mode, the client connects again with another request. After standby the node counts samples, blocks and reports from 0 again.
 
 | Offset | Size | Field of `N1` |
@@ -89,7 +91,7 @@ A folder with `manifest.json` and files `NODE-00000.wblog`, `NODE-00001.wblog`, 
 | Event | When, and main details |
 | --- | --- |
 | `segment` | First record of each file: `format`, `version`, `recording`, `node`, `segment` (from 0), `software`, `context` (last known settings and answer of the node) |
-| `recording_started` | `request`, `hello` (`rate`, `axes`, …), `connected`, `session` |
+| `recording_started` | `request`, `hello` (`rate`, `axes`, `full_scale_volts`, …), `connected`, `session` |
 | `connected`, `disconnected` | The connection. `disconnected` has a `reason` |
 | `settings` | New mode. Channels may change after it, so the search for gaps starts afresh. If the mode is `Standby`, the next samples count from 0 and follow those before it |
 | `time` | After each state record. The steady clock of the PC at its arrival, `stopwatch_ns`, and `clock` for the [common time](#common-time) |
